@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { handleTask, resolveTaskExecutor } from "../plugins/codex/scripts/codex-companion.mjs";
 import { runAcpTurn } from "../plugins/codex/scripts/lib/acp.mjs";
+import { commitDirectorEvents, directorEvent, DirectorPublisher } from "../plugins/codex/scripts/lib/director-delivery.mjs";
 import { AcpExecutorJobPort } from "../plugins/codex/scripts/lib/executors/acp-driver.mjs";
 import { readJobFile, resolveJobFile, upsertJob, writeJobFile } from "../plugins/codex/scripts/lib/state.mjs";
 import { questionText } from "../plugins/codex/scripts/lib/job-event-model.mjs";
@@ -109,6 +110,22 @@ test("ACP notifications retain unacknowledged notes and publish under the curren
   await port.notifyDirector("The next round needs a decision.");
   assert.equal(pushes.at(-1).job.id, "round-two");
   await assert.rejects(port.notifyDirector("x".repeat(401)), /400/);
+});
+
+test("ACP live status removes a note after its delayed director receipt", async (t) => {
+  isolateTestEnvironment(t);
+  const { port } = portFixture();
+  port.director = new DirectorPublisher();
+
+  const delivered = await port.notifyDirector("First note.");
+  const pending = await port.notifyDirector("Second note.");
+  assert.deepEqual(port.liveStatus().notifications.map((note) => note.id),
+    [delivered.notificationId, pending.notificationId]);
+
+  const event = directorEvent(port.job, "director.notified", delivered);
+  await commitDirectorEvents([event], "channel");
+
+  assert.deepEqual(port.liveStatus().notifications.map((note) => note.id), [pending.notificationId]);
 });
 
 test("the shell question uses the existing answer path and keeps free text and a note", async () => {

@@ -11,7 +11,7 @@ import { ClientSideConnection, PROTOCOL_VERSION, ndJsonStream } from "@agentclie
 
 import { createBrokerEndpoint, parseBrokerEndpoint } from "../broker-endpoint.mjs";
 import { ExecutorEventQueue } from "../executor-port.mjs";
-import { DirectorPublisher } from "../director-delivery.mjs";
+import { directorEvent, DirectorPublisher, wasDelivered } from "../director-delivery.mjs";
 import { JobRuntime } from "../job-runtime.mjs";
 import { pendingQuestionSteerMessage } from "../job-event-model.mjs";
 import { DEFAULT_INPUT_TIMEOUT_MS } from "../live-turn-control.mjs";
@@ -1255,6 +1255,8 @@ export class AcpExecutorJobPort {
   takeReplacementPrompt() { const value = this.replacementPrompt; this.replacementPrompt = null; return value; }
 
   liveStatus() {
+    this.notifications = this.notifications.filter((note) =>
+      !wasDelivered(directorEvent(this.job, "director.notified", note)));
     const permissions = [...this.permissions.values()].map(permissionQuestion);
     return { threadId: this.sessionId, turnId: this.activeTurn?.turnId ?? null,
       pendingMessages: (this.activeTurn?.messages ?? []).filter(entry => entry.status === "sent").map(entry => ({
