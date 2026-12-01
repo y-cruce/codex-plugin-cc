@@ -1375,14 +1375,14 @@ async function enrichSingleJobStatus(snapshot) {
     snapshot.job.recordId = context.recordId;
     snapshot.job.activeRoundId = context.activeRoundId;
   }
-  if (isActiveJobStatus(snapshot.job.status)) {
-    if (context.layout === "legacy" || context.activeRoundId === snapshot.job.id) {
-      snapshot.job.live ??= await liveStatus(snapshot.workspaceRoot, snapshot.job);
-    } else {
-      snapshot.job.live = { unavailable: inactiveRoundMessage(snapshot.job.id, context.activeRoundId) };
-    }
+  const active = isActiveJobStatus(snapshot.job.status);
+  const inactiveRound = context.layout === "thread-record" && context.activeRoundId !== snapshot.job.id;
+  if (inactiveRound && (active || context.activeRoundId)) {
+    snapshot.job.live = { unavailable: inactiveRoundMessage(snapshot.job.id, context.activeRoundId) };
+  } else if (active) {
+    snapshot.job.live ??= await liveStatus(snapshot.workspaceRoot, snapshot.job);
   }
-  if (isActiveJobStatus(snapshot.job.status) && snapshot.job.live?.questions?.length) snapshot.job.phase = "waiting-for-answer";
+  if (active && snapshot.job.live?.questions?.length) snapshot.job.phase = "waiting-for-answer";
   return context;
 }
 
