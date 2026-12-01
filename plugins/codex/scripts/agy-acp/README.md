@@ -35,9 +35,13 @@ value of the option the director names by label. The director puts its note in
 `qN_other`, and agy hands the model both as `A1: <option>, <note>`.
 
 Running corrections use another `session/prompt` on the same session. The
-server settles the previous prompt when steering arrives; the driver waits
-for the newest response before completing the original job and turn. Sending
-a message confirms submission, without a separate model-consumption receipt.
+server settles the previous prompt immediately with `end_turn` while agy
+finishes its current reply or tool step and reads the steered prompt in the
+next step; the driver waits for the newest response before completing the
+original job and turn. When agy hands off to the steer at the step boundary
+(`usage_update`), any completed assistant reply from before the steer is pushed
+to the director and remains readable through `result`. Sending a message
+confirms submission, without a separate model-consumption receipt.
 Queue, interrupt, cancel and continue retain the usual director controls.
 
 Steering works while agy's prompt is active, including while commands run.
@@ -112,7 +116,7 @@ instead of the new preset.
 派单使用 CLI 自带的 `agy acp`，复用现有登录和 MCP 配置。未设 `$CODEX_COMPANION_ANTIGRAVITY_MODEL`
 且未显式指定模型时，直接沿用 `~/.gemini/antigravity-cli/settings.json` 中的模型与思考强度；
 显式选其他模型默认 high，Opus 默认 medium（模型提供思考强度选项时）；显式 model/effort 优先。运行中纠偏使用同一会话的
-新 prompt，等待最新响应后结束原任务。提前 `end_turn` 时，原任务继续等待
+新 prompt，旧 RPC 立即返回 `end_turn`，agy 在当前回复或工具步骤结束后再处理新 prompt；驱动在步骤结束（`usage_update`）交接时把写完的旧回复推给调度者，等待最新响应后结束原任务。提前 `end_turn` 时，原任务继续等待
 后台命令或 `schedule`。后台命令依靠实时更新追踪，60 秒无更新才读取状态快照，
 累计等待上限为 30 分钟。工具结束后若收到 agy 自唤醒的回复，驱动在 25 秒静默后完成任务。
 工具结束后若静默 25 秒且 agy 未开始接续，驱动发送接续提示。定时接续在连续

@@ -125,7 +125,7 @@ const cases = [
       const calls = fs.readFileSync(h.recording, "utf8").trim().split("\n").map(JSON.parse);
       assert.equal(calls.some(call => call.method === "session/cancel"), false);
       const view = JSON.parse(fs.readFileSync((await observationThreads(resolveStateDir(h.cwd)))[0].thread.viewPath, "utf8"));
-      assert.equal(view.tail.filter(row => row.text?.includes("director → message: qoder-steer:updated answer")).length, 1);
+      assert.equal(view.tail.filter(row => row.text?.includes("director → steer: qoder-steer:updated answer")).length, 1);
     }
   },
   {

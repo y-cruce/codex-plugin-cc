@@ -31,6 +31,7 @@ import { handleTasks } from "./lib/director-tasks.mjs";
 import { gcPluginState } from "./lib/state-gc.mjs";
 import { askPane, renderPaneReply } from "./lib/pane-channel.mjs";
 import { readRoundContext } from "./lib/history-resolver.mjs";
+import { readHistory } from "./lib/job-event-store.mjs";
 import { ACP_CONTROL_ENV, ObservationClient, finishObservedJob } from "./lib/observation-client.mjs";
 import { readStdinIfPiped } from "./lib/fs.mjs";
 import { collectReviewContext, ensureGitRepository, resolveReviewTarget } from "./lib/git.mjs";
@@ -69,6 +70,7 @@ import { resolveWorkspaceRoot } from "./lib/workspace.mjs";
 import {
   renderNativeReviewResult,
   renderReviewResult,
+  renderRunningJobResult,
   renderStoredJobResult,
   renderCancelReport,
   renderJobStatusReport,
@@ -1367,6 +1369,47 @@ async function handleEvents(argv) {
   }
 }
 
+async function enrichSingleJobStatus(snapshot) {
+  const context = await readRoundContext(snapshot.workspaceRoot, snapshot.job.id);
+  if (context.layout === "thread-record") {
+    snapshot.job.recordId = context.recordId;
+    snapshot.job.activeRoundId = context.activeRoundId;
+  }
+  if (isActiveJobStatus(snapshot.job.status)) {
+    if (context.layout === "legacy" || context.activeRoundId === snapshot.job.id) {
+      snapshot.job.live ??= await liveStatus(snapshot.workspaceRoot, snapshot.job);
+    } else {
+      snapshot.job.live = { unavailable: inactiveRoundMessage(snapshot.job.id, context.activeRoundId) };
+    }
+  }
+  if (isActiveJobStatus(snapshot.job.status) && snapshot.job.live?.questions?.length) snapshot.job.phase = "waiting-for-answer";
+  return context;
+}
+
+async function readLatestAssistantMessage(workspaceRoot, jobId) {
+  let page;
+  try {
+    page = await readHistory(workspaceRoot, jobId);
+  } catch (error) {
+    if (["UNKNOWN_JOB", "ENOENT"].includes(error?.code)) return null;
+    throw error;
+  }
+  for (let index = page.events.length - 1; index >= 0; index -= 1) {
+    const event = page.events[index];
+    if (event.agent || event.jobId !== jobId || event.type !== "message.completed") continue;
+    if (event.payload?.message?.role !== "assistant") continue;
+    const text = event.payload.message.text ?? "";
+    if (text.trim()) {
+      return {
+        messageId: event.identity?.messageId ?? event.payload.message.messageId ?? null,
+        text,
+        at: event.occurredAt ?? null
+      };
+    }
+  }
+  return null;
+}
+
 export async function handleStatus(argv) {
   const { options, positionals } = parseCommandInput(argv, {
     valueOptions: ["cwd", "timeout-ms", "poll-interval-ms"],
@@ -1384,19 +1427,7 @@ export async function handleStatus(argv) {
           pollIntervalMs: options["poll-interval-ms"]
         })
       : buildSingleJobSnapshot(cwd, reference);
-    const context = await readRoundContext(snapshot.workspaceRoot, snapshot.job.id);
-    if (context.layout === "thread-record") {
-      snapshot.job.recordId = context.recordId;
-      snapshot.job.activeRoundId = context.activeRoundId;
-    }
-    if (isActiveJobStatus(snapshot.job.status)) {
-      if (context.layout === "legacy" || context.activeRoundId === snapshot.job.id) {
-        snapshot.job.live ??= await liveStatus(snapshot.workspaceRoot, snapshot.job);
-      } else {
-        snapshot.job.live = { unavailable: inactiveRoundMessage(snapshot.job.id, context.activeRoundId) };
-      }
-    }
-    if (isActiveJobStatus(snapshot.job.status) && snapshot.job.live?.questions?.length) snapshot.job.phase = "waiting-for-answer";
+    await enrichSingleJobStatus(snapshot);
     const rendered = options.brief ? renderBriefJobStatus(snapshot.job) : renderJobStatusReport(snapshot.job);
     outputCommandResult(snapshot, rendered, options.json && !options.brief);
     return;
@@ -1479,7 +1510,7 @@ async function handlePane(argv) {
   outputCommandResult(reply, renderPaneReply(sessionId, reply), options.json);
 }
 
-async function handleResult(argv) {
+export async function handleResult(argv) {
   const { options, positionals } = parseCommandInput(argv, {
     valueOptions: ["cwd", "thread"],
     booleanOptions: ["json"]
@@ -1491,6 +1522,21 @@ async function handleResult(argv) {
   const { workspaceRoot, job } = options.thread
     ? resolveThreadResultJob(cwd, String(options.thread))
     : resolveResultJob(cwd, reference);
+  if (isActiveJobStatus(job.status)) {
+    const snapshot = buildSingleJobSnapshot(workspaceRoot, job.id);
+    if (isActiveJobStatus(snapshot.job.status)) {
+      await enrichSingleJobStatus(snapshot);
+      const latestAssistantMessage = await readLatestAssistantMessage(workspaceRoot, snapshot.job.id);
+      const payload = {
+        job: snapshot.job,
+        storedJob: null,
+        inProgress: true,
+        latestAssistantMessage
+      };
+      outputCommandResult(payload, renderRunningJobResult(snapshot.job, latestAssistantMessage), options.json);
+      return;
+    }
+  }
   const context = await readRoundContext(workspaceRoot, job.id);
   const receiptJob = context.layout === "thread-record" ? context.receipt.job : null;
   // A receipt written before its round's payload was stored carries neither,

@@ -51,7 +51,7 @@ test("ACP submitted steering, accepted queue and interrupt messages use director
     assert.deepEqual(control.payload, mode === "steer" ? { ...codex.payload, mode: "steer", accepted: null, sent: true, consumed: null } : codex.payload);
     assert.equal(control.identity.turnId, "turn");
     assert.equal(control.agent, undefined, "director messages belong to the parent");
-    assert.match(h.draw(), mode === "interrupt" ? /◆ ↓ Director interrupt/ : /◆ ↓ Director message/);
+    assert.match(h.draw(), mode === "interrupt" ? /◆ ↓ Director interrupt/ : mode === "steer" ? /◆ ↓ Director steer/ : /◆ ↓ Director message/);
     assert.ok(h.draw().includes(mode === "queued" ? prompt[0].text.replace(/\s+/gu, " ") : prompt[0].text));
     if (mode === "queued") assert.equal(h.view.queuedPrompts[0].text, prompt[0].text);
 

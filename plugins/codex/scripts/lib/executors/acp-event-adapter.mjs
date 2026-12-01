@@ -388,22 +388,25 @@ export class AcpEventAdapter {
     return this.record(this.event(type, payload, identity, raw, method));
   }
 
-  controlMessage(prompt, mode, turnId, queuedJobId, accepted = mode === "steer" ? null : true, cancelled = false) {
+  controlMessage(prompt, mode, turnId, queuedJobId, accepted = mode === "steer" ? null : true, cancelled = false, options = {}) {
+    const { messageId = null, pending = false, consumed = null } = options;
     return this.emit("control.message.updated", { message: prompt.map((block) => block.text).join("\n"), mode, accepted: cancelled ? false : accepted,
-      ...(mode === "steer" ? { sent: true, consumed: null } : {}),
+      ...(mode === "steer" ? { sent: true, consumed } : {}),
+      ...(pending ? { pending: true } : {}),
       ...(mode === "queued" ? { queued: true } : {}), ...(queuedJobId ? { queuedJobId } : {}), ...(cancelled ? { cancelled: true } : {}) },
-      { turnId }, null, cancelled ? "executor/cancel-queued" : mode === "interrupt" ? "executor/interrupt-turn" : mode === "steer" ? "executor/steer" : "executor/queue-turn");
+      { turnId, ...(messageId ? { messageId } : {}) }, null, cancelled ? "executor/cancel-queued" : mode === "interrupt" ? "executor/interrupt-turn" : mode === "steer" ? "executor/steer" : "executor/queue-turn");
   }
 
   async flushMessage(role) {
     const messageId = this.currentMessages.get(role);
-    if (!messageId) return;
+    if (!messageId) return null;
     const message = this.messages.get(messageId);
     this.currentMessages.delete(role);
-    if (!message) return;
-    const payload = { message: { messageId, role, content: structuredClone(message.content), text: textFor(message.content) } };
-    await this.emit(role === "reasoning" ? "reasoning.completed" : "message.completed", payload,
+    if (!message) return null;
+    const completed = { messageId, role, content: structuredClone(message.content), text: textFor(message.content) };
+    await this.emit(role === "reasoning" ? "reasoning.completed" : "message.completed", { message: completed },
       { messageId }, null, "session/prompt");
+    return completed;
   }
 
   async startContinuation() {

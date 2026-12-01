@@ -387,13 +387,40 @@ export class AcpExecutorJobPort {
             (update.sessionUpdate === "tool_call_update" && update.name === "schedule")) schedule.answered = false;
       }
     }
-    this.updateTail = this.updateTail.then(() => {
+    const trackStep = this.antigravityPromptSteering && !this.backgroundSnapshot;
+    if (trackStep && !active.commandWait && update.sessionUpdate !== "usage_update") active.stepOpen = true;
+    this.updateTail = this.updateTail.then(async () => {
       const tool = commandSnapshot ? this.adapter.tools.get(String(update.toolCallId)) : null;
       if (tool?.status === "completed" || tool?.status === "failed") return;
       if (active.commandWait) return this.acceptBackgroundUpdate(active.commandWait, params, commandSnapshot);
-      return this.adapter.accept(params);
+      await this.adapter.accept(params);
+      if (trackStep && update.sessionUpdate === "usage_update" && update.used > 0) {
+        active.stepOpen = false;
+        await this.handoffAntigravitySteer(active);
+      }
     });
     return this.updateTail;
+  }
+
+  async handoffAntigravitySteer(active) {
+    const pending = active.messages.filter((entry) => entry.status === "sent");
+    if (!pending.length) return;
+    const assistant = await this.adapter.flushMessage("assistant");
+    const reasoning = await this.adapter.flushMessage("reasoning");
+    if (assistant || reasoning) this.adapter.speaker += 1;
+    if (assistant?.text?.trim()) {
+      const message = `agy 接手 steer 前已写完的回复；本轮继续处理新消息，也可用 result 重读\n\n${assistant.text}`;
+      await this.adapter.emit("director.notified", {
+        notificationId: `steer-reply:${assistant.messageId}`,
+        message,
+        pendingRequestId: null
+      }, { messageId: assistant.messageId }, null, "session/steer-reply");
+    }
+    for (const entry of pending) {
+      entry.status = "active";
+      await this.adapter.controlMessage(entry.input, "steer", active.turnId, undefined, true, false,
+        { messageId: entry.id, consumed: true });
+    }
   }
 
   events() { return this.queue; }
@@ -592,7 +619,7 @@ export class AcpExecutorJobPort {
     const turnId = `turn:${crypto.randomUUID()}`;
     await this.adapter.startTurn(turnId, request.prompt);
     const active = { turnId, interrupting: false, cancelling: false, accepting: true, messages: [], error: null,
-      stderrOffset: this.stderr.length, lastUpdateAt: Date.now(), scheduleStarts: new Map() };
+      stderrOffset: this.stderr.length, lastUpdateAt: Date.now(), scheduleStarts: new Map(), stepOpen: false };
     this.activeTurn = active;
     const failed = new Promise((_, reject) => { active.fail = reject; });
     active.response = this.promptResponse(request.prompt, request.sessionId);
@@ -920,14 +947,27 @@ export class AcpExecutorJobPort {
         if (!active.accepting || this.closed) return;
         if (value.stopReason === "cancelled" && (active.cancelling || active.interrupting)) return;
         if (value.stopReason !== "end_turn") return rejected(new Error(`ACP steering ended: ${value.stopReason}`));
-        message.status = "completed";
+        if (!this.antigravityPromptSteering || response === active.response || message.status !== "sent") {
+          message.status = "completed";
+        }
       }, rejected).catch((error) => { if (active.accepting) active.error ??= error; });
     }
-    await adapter.controlMessage(message.input, "steer", active.turnId, undefined, accepted);
+    if (this.antigravityPromptSteering) {
+      if (active.stepOpen) {
+        await adapter.controlMessage(message.input, "steer", active.turnId, undefined, accepted, false,
+          { messageId: message.id, pending: true });
+      } else {
+        await this.handoffAntigravitySteer(active);
+      }
+    } else {
+      await adapter.controlMessage(message.input, "steer", active.turnId, undefined, accepted);
+    }
     if (message.status === "rejected") throw active.error;
     return { turnId: active.turnId, messageId: message.id, sent: true, accepted, consumed: null,
       note: accepted ? "The ACP agent confirmed insertion into the active turn; model consumption is not acknowledged."
-        : "Sent to the active ACP session; acceptance and model consumption are not acknowledged separately." };
+        : this.antigravityPromptSteering
+          ? "已送达，agy 在当前回复或工具步骤结束后读取。"
+          : "Sent to the active ACP session; acceptance and model consumption are not acknowledged separately." };
   }
 
   async queuePrompt(request) {
@@ -1210,7 +1250,10 @@ export class AcpExecutorJobPort {
   liveStatus() {
     const permissions = [...this.permissions.values()].map(permissionQuestion);
     return { threadId: this.sessionId, turnId: this.activeTurn?.turnId ?? null,
-      pendingMessages: (this.activeTurn?.messages ?? []).filter(entry => entry.status === "sent").map(entry => structuredClone(entry))
+      pendingMessages: (this.activeTurn?.messages ?? []).filter(entry => entry.status === "sent").map(entry => ({
+        ...structuredClone(entry),
+        ...(this.antigravityPromptSteering ? { note: "已送达，agy 在当前回复或工具步骤结束后读取" } : {})
+      }))
         .concat(this.queuedPrompts.map((entry) => structuredClone({ id: entry.id, jobId: entry.jobId,
           input: entry.input, status: entry.status, queued: entry.queued }))),
       undeliveredMessages: (this.activeTurn?.messages ?? []).filter(entry => entry.status === "rejected").map(entry => structuredClone(entry)),

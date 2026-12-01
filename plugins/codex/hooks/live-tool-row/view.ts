@@ -33,7 +33,7 @@ export type LiveView = {
   pendingQuestion: { requestId: string; text: string; openedAt: string; expiresAt: string | null } | null
   plan?: { entries: { content: string; status: string; priority?: string }[]; markdown: string | null; uri?: string | null } | null
   prompt?: string | null
-  queuedPrompts?: { seq?: string; jobId?: string; text: string }[]
+  queuedPrompts?: { seq?: string; id?: string; jobId?: string; mode?: 'queued' | 'steer'; text: string }[]
   activeRoundId?: string | null
   latestRoundId?: string | null
   rounds?: {
@@ -43,6 +43,7 @@ export type LiveView = {
     // pane needed one, and on a round whose dispatch named nothing.
     label?: string | null
     prompt: string | null
+    queued?: boolean
     executorTurnIds: string[]
     firstSeq: string
     lastSeq: string
@@ -165,11 +166,11 @@ function paneSender(text: string): { sender: 'Director' | 'User'; body: string }
     : { sender: 'Director', body }
 }
 
-function communicationTree(ui: Pick<Elements['terminal'], 'Box' | 'Text'>, kind: 'reply' | 'message' | 'interrupt' | 'notification', text: string, columns: number) {
+function communicationTree(ui: Pick<Elements['terminal'], 'Box' | 'Text'>, kind: 'reply' | 'message' | 'steer' | 'queue' | 'interrupt' | 'notification', text: string, columns: number) {
   const { Box, Text } = ui
   const notified = kind === 'notification'
   const color = 'cyan'
-  const { sender, body } = kind === 'message' || kind === 'interrupt'
+  const { sender, body } = kind === 'message' || kind === 'steer' || kind === 'queue' || kind === 'interrupt'
     ? paneSender(text)
     : { sender: 'Director', body: clean(text) }
   return Box({ flexDirection: 'column', paddingLeft: 0, width: columns, children: [
@@ -385,7 +386,7 @@ export function liveTree(ui: Pick<Elements['terminal'], 'Box' | 'Text' | 'Markdo
   // round's last event so it lands before the next round's brief.
   const marks: LiveView['tail'] = []
   rounds.forEach((round, index) => {
-    if (index) marks.push({ seq: round.firstSeq, at: round.startedAt ?? '', type: 'control.message.updated', text: `director → message: ${round.prompt!}` })
+    if (index) marks.push({ seq: round.firstSeq, at: round.startedAt ?? '', type: 'control.message.updated', text: `director → ${round.queued ? 'queue' : 'message'}: ${round.prompt!}` })
     if (!round.endedAt) return
     const counted = round.usage.inputTokens > 0 || round.usage.outputTokens > 0 || round.usage.cachedInputTokens > 0
     const spent = Date.parse(round.endedAt) - Date.parse(round.startedAt ?? round.endedAt)
@@ -509,8 +510,9 @@ export function liveTree(ui: Pick<Elements['terminal'], 'Box' | 'Text' | 'Markdo
     }
     if (type === 'control.message.updated') {
       separate(true)
-      const kind = event.text.startsWith('director → interrupt:') ? 'interrupt' : 'message'
-      lines.push(communicationTree(ui, kind, event.text.replace(/^director → (message|interrupt): /, ''), columns))
+      const match = /^director → (steer|queue|interrupt|message): /.exec(event.text)
+      const kind = (match?.[1] ?? 'message') as 'steer' | 'queue' | 'interrupt' | 'message'
+      lines.push(communicationTree(ui, kind, match ? event.text.slice(match[0].length) : event.text, columns))
       return
     }
     if (type === 'round.ended') {
@@ -611,7 +613,8 @@ export function liveTree(ui: Pick<Elements['terminal'], 'Box' | 'Text' | 'Markdo
     separate(true)
     for (const prompt of data.queuedPrompts) {
       const { sender, body } = paneSender(prompt.text)
-      const text = `◆ ↓ ${sender} message · queued: ${body.replace(/\s+/gu, ' ').trim()}`
+      const tag = prompt.mode === 'steer' ? 'steer · 等 agy 当前步骤结束' : 'message · queued'
+      const text = `◆ ↓ ${sender} ${tag}: ${body.replace(/\s+/gu, ' ').trim()}`
       const preview = clip(text, columns)
       lines.push(Text({ color: 'cyan', wrap: 'truncate-end', children: preview === text ? preview : `${clip(text, columns - 1)}…` }))
     }

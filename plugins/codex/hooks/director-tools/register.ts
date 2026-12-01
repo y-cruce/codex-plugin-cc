@@ -69,6 +69,7 @@ const TOOLS = [
   {
     name: 'message',
     description: 'Send a correction to a job: dispatch.sh message. Defaults to Codex steer, an advertised ACP steering extension, '
+      + 'agy active-session prompt steering (delivered at once, read by agy after its current reply or tool step finishes), '
       + 'or Qoder active-session input when its promptQueueing capability is supported by the plugin. A Qoder receipt confirms local submission, not model consumption. '
       + 'Set delivery to queue for an explicitly requested next turn or an ACP executor without steering support, '
       + 'or interrupt to cancel the turn and run this now. Active ACP queue returns a separate queuedJobId; active Codex queue stays in the same job. Idle queue starts a new job for either. '
@@ -106,7 +107,7 @@ const TOOLS = [
   },
   {
     name: 'result',
-    description: 'Read a finished job\'s output, unchanged: the companion\'s result command.',
+    description: 'Read a job\'s output: for a finished job, its final output unchanged; for a running job, the latest completed assistant reply with an in-progress marker and status summary.',
     inputSchema: { type: 'object', properties: { job: JOB, cwd: JOB_CWD }, required: ['job'] },
   },
   {

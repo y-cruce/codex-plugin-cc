@@ -374,7 +374,7 @@ export function resolveResultJob(cwd, reference) {
 
   const active = matchJobReference(jobs, reference, (job) => job.status === "queued" || job.status === "running", { allowMissing: true });
   if (active) {
-    throw new Error(`Job ${active.id} is still ${active.status}. Check /codex:status and try again once it finishes.`);
+    return { workspaceRoot, job: active };
   }
 
   if (reference) {

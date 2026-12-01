@@ -12,7 +12,7 @@ import { THREAD_RECORDS_ENABLED, threadRecordPaths } from "./thread-records.mjs"
 import { jobForPersistence } from "./persisted-result.mjs";
 
 const terminal = (status) => ["completed", "failed", "cancelled"].includes(status);
-const immediateEvents = new Set(["control.message.updated", "question.opened", "question.resolved", "question.closed", "director.notified",
+const immediateEvents = new Set(["control.message.updated", "message.completed", "question.opened", "question.resolved", "question.closed", "director.notified",
   "job.completed", "job.failed", "job.cancelled"]);
 const TERMINAL_EVENTS = new Set(["job.completed", "job.failed", "job.cancelled"]);
 

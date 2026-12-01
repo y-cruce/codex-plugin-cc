@@ -119,8 +119,8 @@ test("queued Codex messages are delivered together in one next turn and leave no
   const finished = view();
   assert.deepEqual(finished.queuedPrompts, []);
   const messages = finished.tail.filter(row => row.type === "control.message.updated" || row.type === "message.completed");
-  assert.deepEqual(messages.map(row => row.text), ["director → message: finish", "assistant: hold|finish",
-    `director → message: ${pending.join("\n\n")}`, `assistant: ${pending.join("\n")}`]);
+  assert.deepEqual(messages.map(row => row.text), ["director → steer: finish", "assistant: hold|finish",
+    `director → queue: ${pending.join("\n\n")}`, `assistant: ${pending.join("\n")}`]);
   const turns = h.requests().filter(request => request.method === "turn/start");
   assert.equal(turns.length, 2, "the backlog starts exactly one additional turn");
   assert.deepEqual(turns[1].params.input.map(block => block.text), pending);

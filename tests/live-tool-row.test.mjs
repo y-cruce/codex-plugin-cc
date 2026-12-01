@@ -102,9 +102,9 @@ describe('live ToolUse row', () => {
       for (const [title, body, indent, color] of [
         ['◆ ↓ Director reply', answer, 0, 'cyan'],
         ['◇ ↑ Executor notification', notification, 0, 'cyan'],
-        ['◆ ↓ Director message', controlText, 0, 'cyan'],
+        ['◆ ↓ Director steer', controlText, 0, 'cyan'],
         ['◆ ↓ Director interrupt', controlText, 0, 'cyan'],
-        ['◆ ↓ User message', userText, 0, 'cyan'],
+        ['◆ ↓ User steer', userText, 0, 'cyan'],
         ['◆ ↓ User interrupt', userText, 0, 'cyan'],
       ]) {
         const block = nodes.find(node => textOf(node).startsWith(title));
@@ -120,8 +120,33 @@ describe('live ToolUse row', () => {
         assert.equal(textOf(content), body);
       }
       assert.ok(nodes.some(node => textOf(node) === '› Ordinary executor message.'));
-      assert.doesNotMatch(textOf(nodes.find(node => textOf(node).startsWith('◆ ↓ Director message'))), /director → message:/);
+      assert.doesNotMatch(textOf(nodes.find(node => textOf(node).startsWith('◆ ↓ Director steer'))), /director → steer:/);
     }
+  });
+  test('renders agy pending steer in the footer and moves steer/queue into the trace with labels', ($, on) => {
+    world($, on);
+    const data = fixture(); data.activeCommands = []; data.files = []; data.lastMessage = null;
+    data.tail = [{ seq: '1', at: data.startedAt, type: 'message.completed', text: 'assistant: Old reply' }];
+    data.queuedPrompts = [{ seq: '2', id: 'm-1', mode: 'steer', text: 'Next steer' }];
+    const pendingText = textOf(liveTree($.ui.resolve(row()), data, 100, Date.parse(data.startedAt), 48, undefined, 200));
+    assert.match(pendingText, /◆ ↓ Director steer · 等 agy 当前步骤结束: Next steer/);
+    assert.ok(pendingText.indexOf('Old reply') < pendingText.indexOf('Next steer'));
+
+    data.queuedPrompts = [];
+    data.tail.push({ seq: '3', at: data.startedAt, type: 'control.message.updated', text: 'director → steer: Next steer' });
+    data.tail.push({ seq: '4', at: data.startedAt, type: 'message.completed', text: 'assistant: New reply' });
+    data.rounds = [
+      { jobId: data.jobId, sessionId: null, prompt: 'First round', executorTurnIds: [], firstSeq: '1', lastSeq: '4',
+        usage: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, complete: true }, result: null, status: 'completed', startedAt: data.startedAt, endedAt: data.startedAt },
+      { jobId: 'job-2', sessionId: null, prompt: 'Queued round', queued: true, executorTurnIds: [], firstSeq: '5', lastSeq: '5',
+        usage: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, complete: true }, result: null, status: 'running', startedAt: data.startedAt, endedAt: null }
+    ];
+    const traceText = textOf(liveTree($.ui.resolve(row()), data, 100, Date.parse(data.startedAt), 48, undefined, 200));
+    assert.match(traceText, /◆ ↓ Director steer/);
+    assert.match(traceText, /◆ ↓ Director queue/);
+    assert.ok(traceText.indexOf('Old reply') < traceText.indexOf('◆ ↓ Director steer'));
+    assert.ok(traceText.indexOf('◆ ↓ Director steer') < traceText.indexOf('New reply'));
+    assert.ok(traceText.indexOf('New reply') < traceText.indexOf('◆ ↓ Director queue'));
   });
   test('renders cached rows while a final read hangs, without render I/O', async ($, on) => {
     const { state, clock } = world($, on);

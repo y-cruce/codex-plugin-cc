@@ -434,7 +434,8 @@ export function renderJobStatusReport(job) {
   else if (job.live) {
     lines.push("", `Interrupting: ${job.live.interrupting ? "yes" : "no"}`);
     for (const message of job.live.pendingMessages ?? []) {
-      lines.push(`Pending message ${message.id} (${message.status}): ${message.input.map((item) => item.text).join("\n")}`);
+      const status = message.note ? `${message.status}; ${message.note}` : message.status;
+      lines.push(`Pending message ${message.id} (${status}): ${message.input.map((item) => item.text).join("\n")}`);
     }
     for (const question of job.live.questions ?? []) {
       const expires = question.expiresAt == null ? "" : ` (expires ${new Date(question.expiresAt).toISOString()})`;
@@ -512,6 +513,26 @@ export function renderStoredJobResult(job, storedJob) {
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
+export function renderRunningJobResult(job, latestAssistantMessage) {
+  const threadId = job.threadId ?? null;
+  const sessionFooter = formatSessionFooter(job, threadId).join("\n");
+  const statusSummary = renderBriefJobStatus(job).trimEnd();
+  if (latestAssistantMessage?.text) {
+    const parts = [
+      "[本轮进行中 · 以下为最近一份已完成的回复，非最终结果]",
+      "",
+      latestAssistantMessage.text.trimEnd()
+    ];
+    if (sessionFooter) parts.push("", sessionFooter);
+    parts.push("", statusSummary);
+    return `${parts.join("\n")}\n`;
+  }
+  const parts = ["[本轮进行中 · 尚无已完成的回复]"];
+  if (sessionFooter) parts.push("", sessionFooter);
+  parts.push("", statusSummary);
+  return `${parts.join("\n")}\n`;
+}
+
 export function renderCancelReport(job) {
   const lines = [
     "# Codex Cancel",
@@ -579,7 +600,10 @@ function briefJobLine(job) {
   const live = job.live && !job.live.unavailable ? job.live : null;
   for (const question of live?.questions ?? []) parts.push(`waiting for answer request=${question.requestId}`);
   if (live?.notifications?.length) parts.push(`${live.notifications.length} undelivered note(s)`);
-  if (live?.pendingMessages?.length) parts.push(`${live.pendingMessages.length} pending message(s)`);
+  if (live?.pendingMessages?.length) {
+    const note = live.pendingMessages.find((message) => message.note)?.note;
+    parts.push(`${live.pendingMessages.length} pending message(s)${note ? ` (${note})` : ""}`);
+  }
   if (live?.interrupting) parts.push("interrupting");
   if (job.otherSession) parts.push("other session");
   if (job.errorMessage && !active) parts.push(`error: ${briefClip(job.errorMessage, 160)}`);
@@ -608,7 +632,8 @@ export function renderBriefJobStatus(job) {
     for (const question of job.live.questions ?? []) lines.push(questionStatusLine(question));
     for (const note of job.live.notifications ?? []) lines.push(`Note: ${briefClip(note.message, 400)}`);
     for (const message of job.live.pendingMessages ?? []) {
-      lines.push(`Pending message ${message.id} (${message.status}): ${briefClip((message.input ?? []).map((item) => item.text).join(" "), 160)}`);
+      const status = message.note ? `${message.status}; ${message.note}` : message.status;
+      lines.push(`Pending message ${message.id} (${status}): ${briefClip((message.input ?? []).map((item) => item.text).join(" "), 160)}`);
     }
     if (job.live.error) lines.push(briefClip(job.live.error, 300));
   }

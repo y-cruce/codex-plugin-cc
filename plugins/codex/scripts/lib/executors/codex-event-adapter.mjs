@@ -211,7 +211,7 @@ function payloadFor(type, message, receivedAt) {
     case "question.resolved": return { requestId: String(p.requestId), action: "accept", values: p.answers ?? null };
     case "question.closed": return { requestId: String(p.requestId), reason: "answered" };
     case "director.notified": return { notificationId: String(p.id ?? p.notificationId ?? ""), message: p.message ?? "", pendingRequestId: p.pendingRequestId == null ? null : String(p.pendingRequestId) };
-    case "control.message.updated": return { message: p.message ?? "", mode: p.interrupt ? "interrupt" : "queued", accepted: p.status !== "rejected" && !p.cancelled,
+    case "control.message.updated": return { message: p.message ?? "", mode: p.interrupt ? "interrupt" : p.queued ? "queued" : "steer", accepted: p.status !== "rejected" && !p.cancelled,
       ...(p.queued ? { queued: true } : {}), ...(p.queuedJobId ? { queuedJobId: p.queuedJobId } : {}), ...(p.cancelled ? { cancelled: true } : {}) };
     case "agent.activity": return { agentId: String(item.agentThreadId), parentAgentId: p.threadId == null ? null : String(p.threadId),
       path: String(item.agentPath ?? item.agentThreadId).split("/").filter(Boolean).at(-1), status: item.kind ?? "interacted" };

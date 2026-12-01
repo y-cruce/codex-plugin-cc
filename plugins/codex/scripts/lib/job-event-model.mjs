@@ -170,11 +170,16 @@ function renderEventText(event, { verbose = false, tail = false } = {}) {
     case "question.opened": text = `Question request=${p.requestId}${questionIds(p.fields)}: ${questionText(p.fields, p.message)}`; break;
     case "question.resolved": text = `director → answer delivered request=${p.requestId}`; break;
     case "question.closed": text = `Question resolved request=${p.requestId}`; break;
-    case "director.notified": text = `notify_director: ${p.message ?? ""}`; break;
-    case "control.message.updated":
-      if (p.cancelled) return verbose ? `director → queued message cancelled${p.message ? `: ${p.message}` : ""}` : null;
-      text = `director → ${p.mode === "interrupt" ? "interrupt" : "message"}: ${p.message ?? ""}`;
+    case "director.notified":
+      if (event.identity?.messageId) return null;
+      text = `notify_director: ${p.message ?? ""}`;
       break;
+    case "control.message.updated": {
+      if (p.cancelled) return verbose ? `director → queued message cancelled${p.message ? `: ${p.message}` : ""}` : null;
+      const label = p.mode === "interrupt" ? "interrupt" : p.mode === "steer" ? "steer" : p.mode === "queued" ? "queue" : "message";
+      text = `director → ${label}: ${p.message ?? ""}`;
+      break;
+    }
     case "tool.started": case "tool.updated": case "tool.completed": {
       const tool = p.tool;
       if (!verbose && tool.name === "userMessage") return null;
@@ -417,8 +422,9 @@ export function applyJobEvent(view, event, options = {}) {
       tailKey = key;
       break;
     }
-    case "job.started":
+    case "job.started": {
       view.status = "running";
+      const wasQueued = Boolean(view.queuedPrompts?.some((prompt) => prompt.jobId === event.jobId));
       if (view.queuedPrompts) view.queuedPrompts = view.queuedPrompts.filter(prompt => prompt.jobId !== event.jobId);
       if (round) {
         view.jobId = event.jobId;
@@ -429,15 +435,18 @@ export function applyJobEvent(view, event, options = {}) {
         view.endedAt = null;
         view.startedAt ??= p.startedAt ?? event.occurredAt;
         view._resumed = Boolean(p.resumed);
-        Object.assign(round, { sessionId: p.sessionId ?? null, label: p.label ?? null, prompt: p.prompt ?? null, status: "running",
-          startedAt: p.startedAt ?? event.occurredAt, endedAt: null, result: null });
+        Object.assign(round, { sessionId: p.sessionId ?? null, label: p.label ?? null, prompt: p.prompt ?? null,
+          ...(wasQueued ? { queued: true } : {}),
+          status: "running", startedAt: p.startedAt ?? event.occurredAt, endedAt: null, result: null });
       } else view.startedAt = p.startedAt ?? view.startedAt ?? event.occurredAt;
       break;
+    }
     case "job.completed": case "job.failed": case "job.cancelled":
       view.status = event.type.slice(4);
       view.endedAt = p.completedAt ?? event.occurredAt;
       view.activeCommands = [];
       view.pendingQuestion = null;
+      if (view.queuedPrompts) view.queuedPrompts = view.queuedPrompts.filter((prompt) => prompt.mode !== "steer");
       if (round) {
         round.status = event.type.slice(4);
         round.endedAt = p.completedAt ?? event.occurredAt;
@@ -456,7 +465,7 @@ export function applyJobEvent(view, event, options = {}) {
           const prompt = view._startingPrompt;
           const selected = new Set(prompt.seqs ?? [prompt.seq]);
           view.queuedPrompts = view.queuedPrompts.filter(item => !selected.has(item.seq));
-          updateTail(view, { ...event, type: "control.message.updated" }, `director → message: ${prompt.text}`);
+          updateTail(view, { ...event, type: "control.message.updated" }, `director → queue: ${prompt.text}`);
           delete view._startingPrompt;
         }
       }
@@ -467,7 +476,7 @@ export function applyJobEvent(view, event, options = {}) {
       if (!child && messages) {
         const pending = [...(view.queuedPrompts ?? [])];
         const selected = messages.flatMap(message => {
-          const index = pending.findIndex(prompt => !prompt.jobId && prompt.text === message);
+          const index = pending.findIndex(prompt => !prompt.jobId && prompt.mode !== "steer" && prompt.text === message);
           return index < 0 ? [] : pending.splice(index, 1);
         });
         view._startingPrompt = selected.length ? { seqs: selected.map(prompt => prompt.seq), text: selected.map(prompt => prompt.text).join("\n\n") } : null;
@@ -479,13 +488,22 @@ export function applyJobEvent(view, event, options = {}) {
         if (view.queuedPrompts) {
           view.queuedPrompts = p.queuedJobId
             ? view.queuedPrompts.filter((prompt) => prompt.jobId !== p.queuedJobId)
-            : [];
+            : view.queuedPrompts.filter((prompt) => prompt.mode === "steer");
         }
         text = null;
       } else if (p.queued && p.accepted) {
         view.queuedPrompts ??= [];
         view.queuedPrompts.push({ seq: String(event.seq), text: p.message, ...(p.queuedJobId ? { jobId: p.queuedJobId } : {}) });
         text = null;
+      } else if (p.mode === "steer" && p.pending) {
+        view.queuedPrompts ??= [];
+        view.queuedPrompts.push({ seq: String(event.seq), mode: "steer", text: p.message,
+          ...(identity.messageId ? { id: identity.messageId } : {}) });
+        text = null;
+      } else if (p.mode === "steer" && p.consumed && view.queuedPrompts) {
+        view.queuedPrompts = identity.messageId
+          ? view.queuedPrompts.filter((prompt) => !(prompt.mode === "steer" && prompt.id === identity.messageId))
+          : view.queuedPrompts.filter((prompt) => prompt.mode !== "steer");
       }
       break;
     case "command.started": {

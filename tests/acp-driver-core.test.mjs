@@ -121,6 +121,79 @@ test("agy native steering keeps the turn active until the latest prompt complete
   assert.equal(events.filter(event => event.type === "turn.completed").length, 1);
 });
 
+test("agy steer handoff flushes and pushes prior reply on usage_update or hands off immediately when idle", async () => {
+  for (const scenario of [
+    { name: "mid-reply", streamBeforeSteer: true },
+    { name: "idle", streamBeforeSteer: false }
+  ]) {
+    const events = [], responses = [];
+    const port = new AcpExecutorJobPort({ job: { id: `agy-handoff-${scenario.name}` } });
+    port.sessionId = "session";
+    port.capabilities.midTurnSteer = true;
+    port.antigravityPromptSteering = true;
+    port.adapter = new AcpEventAdapter(event => events.push(event), { job: port.job });
+    port.adapter.bindSession(port.sessionId);
+    port.exitPromise = new Promise(() => {});
+    port.connection = { prompt: () => new Promise(resolve => responses.push(resolve)) };
+    const update = (payload) => port.acceptSessionUpdate({ sessionId: port.sessionId, update: payload });
+
+    const turn = await port.startTurn({ sessionId: port.sessionId, prompt: [{ type: "text", text: "initial" }] });
+    if (scenario.streamBeforeSteer) {
+      await update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "1. 第一段\n" } });
+    }
+    const ack = await port.steerPrompt({ sessionId: port.sessionId, turnId: turn.turnId,
+      prompt: [{ type: "text", text: "停下，只回复 OK-2" }] });
+    assert.match(ack.note, /当前回复或工具步骤结束后读取/);
+    responses[0]({ stopReason: "end_turn" });
+    await new Promise(setImmediate);
+
+    if (scenario.streamBeforeSteer) {
+      assert.equal(port.liveStatus().pendingMessages.length, 1);
+      assert.match(port.liveStatus().pendingMessages[0].note, /当前回复或工具步骤结束后读取/);
+      const pendingControl = events.find(event => event.type === "control.message.updated" && event.payload.pending);
+      assert.ok(pendingControl);
+      await update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "2. 第二段" } });
+      await update({ sessionUpdate: "usage_update", used: 15556, size: 1048576 });
+
+      const completed = events.filter(event => event.type === "message.completed" && event.payload.message.role === "assistant");
+      assert.equal(completed.length, 1);
+      assert.equal(completed[0].payload.message.text, "1. 第一段\n2. 第二段");
+      const notified = events.filter(event => event.type === "director.notified");
+      assert.equal(notified.length, 1);
+      assert.equal(notified[0].identity.messageId, completed[0].identity.messageId);
+      assert.equal(notified[0].payload.notificationId, `steer-reply:${completed[0].identity.messageId}`);
+      assert.ok(notified[0].payload.message.includes("agy 接手 steer 前已写完的回复"));
+      assert.ok(notified[0].payload.message.includes("1. 第一段\n2. 第二段"));
+      assert.equal(port.notifications.length, 0);
+      assert.equal(port.liveStatus().pendingMessages.length, 0);
+      const consumedIndex = events.findIndex(event => event.type === "control.message.updated" && event.payload.consumed === true);
+      const completedIndex = events.indexOf(completed[0]);
+      assert.ok(consumedIndex > completedIndex);
+      assert.equal(events[consumedIndex].identity.messageId, pendingControl.identity.messageId);
+
+      await update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n\nOK-2" } });
+      await update({ sessionUpdate: "usage_update", used: 15659, size: 1048576 });
+      responses[1]({ stopReason: "end_turn" });
+      const terminal = await turn.done;
+      const replies = terminal.finalMessages.filter(message => message.role === "assistant");
+      assert.equal(replies.length, 2);
+      assert.equal(replies[0].text, "1. 第一段\n2. 第二段");
+      assert.equal(replies[1].text, "\n\nOK-2");
+      assert.equal(events.filter(event => event.type === "director.notified").length, 1);
+    } else {
+      assert.equal(port.liveStatus().pendingMessages.length, 0);
+      assert.equal(events.filter(event => event.type === "director.notified").length, 0);
+      const controls = events.filter(event => event.type === "control.message.updated");
+      assert.equal(controls.length, 1);
+      assert.equal(controls[0].payload.mode, "steer");
+      assert.equal(controls[0].payload.consumed, true);
+      assert.equal(controls[0].payload.pending, undefined);
+      responses[1]({ stopReason: "end_turn" });
+      assert.equal((await turn.done).status, "completed");
+    }
+  }
+});
+
 
 test("agy steers during a running command and rejects steering during background recovery", async () => {
   for (const [waitingForBackgroundWork, expectedPrompts] of [[false, 1], [true, 0]]) {

@@ -43,7 +43,7 @@ test("queued director messages enter the next turn together and clear the waitin
   applyJobEvent(restored, start);
   assert.deepEqual(restored.queuedPrompts, view.queuedPrompts);
   assert.deepEqual(view.queuedPrompts, []);
-  const batch = `director → message: ${messages.join("\n\n")}`;
+  const batch = `director → queue: ${messages.join("\n\n")}`;
   assert.equal(view.tail.at(-1).text, batch);
   assert.equal(view.tail.at(-1).seq, start.seq);
   accept("item/completed", { item: { type: "agentMessage", id: "next", text: "Next answer" } });
@@ -71,6 +71,34 @@ test("cancelled control.message.updated removes matching ACP queuedJobId or clea
     assert.deepEqual(view.queuedPrompts, remaining, label);
     assert.deepEqual(view.tail, [], label);
   }
+});
+
+test("agy pending steer stays in queuedPrompts until consumed, hides reply notification from tail, and clears on terminal", () => {
+  const view = createLiveView({ id: "job-1", executor: "acp" }, { recordId: "job-1" });
+  let seq = 0;
+  const push = (type, payload, identity = {}) => {
+    const event = createCanonicalEvent({ job: { id: "job-1" }, executor: "acp", type, identity: { sessionId: "s-1", turnId: "t-1", ...identity }, payload });
+    event.seq = String(++seq);
+    applyJobEvent(view, event);
+    return event;
+  };
+  push("control.message.updated", { message: "new direction", mode: "steer", accepted: null, sent: true, consumed: null, pending: true }, { messageId: "m-1" });
+  assert.deepEqual(view.queuedPrompts, [{ seq: "1", mode: "steer", text: "new direction", id: "m-1" }]);
+  assert.equal(view.tail.length, 0);
+
+  push("message.completed", { message: { messageId: "a-1", role: "assistant", content: [{ type: "text", text: "old reply" }], text: "old reply" } }, { messageId: "a-1" });
+  const notified = push("director.notified", { notificationId: "steer-reply:a-1", message: "old reply", pendingRequestId: null }, { messageId: "a-1" });
+  assert.equal(renderJobEvent(notified), null);
+  assert.equal(view.tail.some(row => row.type === "director.notified"), false);
+
+  push("control.message.updated", { message: "new direction", mode: "steer", accepted: true, sent: true, consumed: true }, { messageId: "m-1" });
+  assert.deepEqual(view.queuedPrompts, []);
+  assert.deepEqual(view.tail.map(row => row.text), ["assistant: old reply", "director → steer: new direction"]);
+
+  push("control.message.updated", { message: "aborted steer", mode: "steer", accepted: null, sent: true, consumed: null, pending: true }, { messageId: "m-2" });
+  assert.equal(view.queuedPrompts.length, 1);
+  push("job.cancelled", { status: "cancelled", reason: { code: "cancelled", backendCode: "cancelled", message: "cancelled", retryable: false }, completedAt: new Date().toISOString(), finalMessages: [], error: null });
+  assert.deepEqual(view.queuedPrompts, []);
 });
 
 test("normalization preserves full source and event identity without modifying it", () => {
@@ -436,7 +464,7 @@ test("director controls and delivered answers appear in default output and tail"
   const text = `${"补充背景核对🙂".repeat(50)}\n完整结尾 orderFreightCost`;
   for (const interrupt of [false, true]) {
     const control = accept("companion/control-message", { message: text, interrupt, status: "accepted" });
-    const prefix = `director → ${interrupt ? "interrupt" : "message"}: `;
+    const prefix = `director → ${interrupt ? "interrupt" : "steer"}: `;
     assert.equal(control.source.raw.params.message, text);
     assert.equal(renderJobEvent(control), `${prefix}${text.replace(/\n/g, " ⏎ ")}`);
     assert.equal(renderJobEvent(control, { verbose: true, tail: true }), `${prefix}${text}`);
