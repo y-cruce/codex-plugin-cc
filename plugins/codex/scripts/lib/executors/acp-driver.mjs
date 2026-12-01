@@ -388,11 +388,11 @@ export class AcpExecutorJobPort {
       }
     }
     const trackStep = this.antigravityPromptSteering && !this.backgroundSnapshot;
-    if (trackStep && !active.commandWait && update.sessionUpdate !== "usage_update") active.stepOpen = true;
     this.updateTail = this.updateTail.then(async () => {
       const tool = commandSnapshot ? this.adapter.tools.get(String(update.toolCallId)) : null;
       if (tool?.status === "completed" || tool?.status === "failed") return;
       if (active.commandWait) return this.acceptBackgroundUpdate(active.commandWait, params, commandSnapshot);
+      if (trackStep && update.sessionUpdate !== "usage_update") active.stepOpen = true;
       await this.adapter.accept(params);
       if (trackStep && update.sessionUpdate === "usage_update" && update.used > 0) {
         active.stepOpen = false;
@@ -409,6 +409,7 @@ export class AcpExecutorJobPort {
     const reasoning = await this.adapter.flushMessage("reasoning");
     if (assistant || reasoning) this.adapter.speaker += 1;
     if (assistant?.text?.trim()) {
+      active.lastPushedAssistantId = assistant.messageId;
       const message = `agy 接手 steer 前已写完的回复；本轮继续处理新消息，也可用 result 重读\n\n${assistant.text}`;
       await this.adapter.emit("director.notified", {
         notificationId: `steer-reply:${assistant.messageId}`,
@@ -619,7 +620,7 @@ export class AcpExecutorJobPort {
     const turnId = `turn:${crypto.randomUUID()}`;
     await this.adapter.startTurn(turnId, request.prompt);
     const active = { turnId, interrupting: false, cancelling: false, accepting: true, messages: [], error: null,
-      stderrOffset: this.stderr.length, lastUpdateAt: Date.now(), scheduleStarts: new Map(), stepOpen: false };
+      stderrOffset: this.stderr.length, lastUpdateAt: Date.now(), scheduleStarts: new Map(), stepOpen: false, lastPushedAssistantId: null };
     this.activeTurn = active;
     const failed = new Promise((_, reject) => { active.fail = reject; });
     active.response = this.promptResponse(request.prompt, request.sessionId);
@@ -652,7 +653,8 @@ export class AcpExecutorJobPort {
       await this.updateTail;
       await this.cancelPending();
       if (active.error) throw active.error;
-      return this.adapter.completeTurn(value, { interrupting: active.interrupting && !active.cancelling });
+      return this.adapter.completeTurn(value, { interrupting: active.interrupting && !active.cancelling,
+        lastPushedAssistantId: active.lastPushedAssistantId });
     })().catch((error) => { throw active.error ?? error; }), failed]);
     const settled = () => {
       clearTimeout(active.backgroundTimer);
@@ -929,7 +931,7 @@ export class AcpExecutorJobPort {
       accepted = true;
     }
     const message = { id: crypto.randomUUID(), input: structuredClone(request.prompt), status: "sent" };
-    active.messages.push(message);
+    if (!this.antigravityPromptSteering) active.messages.push(message);
     const rejected = async (error) => {
       if (!active.accepting || this.closed) return;
       active.error ??= error;
@@ -953,12 +955,17 @@ export class AcpExecutorJobPort {
       }, rejected).catch((error) => { if (active.accepting) active.error ??= error; });
     }
     if (this.antigravityPromptSteering) {
-      if (active.stepOpen) {
-        await adapter.controlMessage(message.input, "steer", active.turnId, undefined, accepted, false,
-          { messageId: message.id, pending: true });
-      } else {
-        await this.handoffAntigravitySteer(active);
-      }
+      const scheduled = this.updateTail = this.updateTail.then(async () => {
+        active.messages.push(message);
+        if (message.status !== "sent") return;
+        if (active.stepOpen) {
+          await adapter.controlMessage(message.input, "steer", active.turnId, undefined, accepted, false,
+            { messageId: message.id, pending: true });
+        } else {
+          await this.handoffAntigravitySteer(active);
+        }
+      });
+      await scheduled;
     } else {
       await adapter.controlMessage(message.input, "steer", active.turnId, undefined, accepted);
     }

@@ -33,7 +33,7 @@ export type LiveView = {
   pendingQuestion: { requestId: string; text: string; openedAt: string; expiresAt: string | null } | null
   plan?: { entries: { content: string; status: string; priority?: string }[]; markdown: string | null; uri?: string | null } | null
   prompt?: string | null
-  queuedPrompts?: { seq?: string; id?: string; jobId?: string; mode?: 'queued' | 'steer'; text: string }[]
+  queuedPrompts?: { seq?: string; id?: string; jobId?: string; turnId?: string; mode?: 'queued' | 'steer'; text: string }[]
   activeRoundId?: string | null
   latestRoundId?: string | null
   rounds?: {

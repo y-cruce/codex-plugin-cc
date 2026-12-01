@@ -667,6 +667,14 @@ export class AcpEventAdapter {
       content: structuredClone(message.content),
       text: textFor(message.content)
     }));
+    if (status === "completed" && options.lastPushedAssistantId) {
+      const lastAssistant = finalMessages.findLast((message) => message.role === "assistant");
+      if (lastAssistant && lastAssistant.messageId === options.lastPushedAssistantId && lastAssistant.text) {
+        const note = "steer 后 agy 没有新的回复；以下是接手前已推送过的回复\n\n";
+        lastAssistant.text = `${note}${lastAssistant.text}`;
+        lastAssistant.content = [{ type: "text", text: note }, ...lastAssistant.content];
+      }
+    }
     const usage = response.usage ? usagePayload(response.usage, true) : null;
     const terminal = { turnId: this.turnId, sessionId: this.sessionId,
       status,

@@ -123,8 +123,9 @@ test("agy native steering keeps the turn active until the latest prompt complete
 
 test("agy steer handoff flushes and pushes prior reply on usage_update or hands off immediately when idle", async () => {
   for (const scenario of [
-    { name: "mid-reply", streamBeforeSteer: true },
-    { name: "idle", streamBeforeSteer: false }
+    { name: "mid-reply", streamBeforeSteer: true, replyAfterSteer: true },
+    { name: "no-new-reply", streamBeforeSteer: true, replyAfterSteer: false },
+    { name: "idle", streamBeforeSteer: false, replyAfterSteer: true }
   ]) {
     const events = [], responses = [];
     const port = new AcpExecutorJobPort({ job: { id: `agy-handoff-${scenario.name}` } });
@@ -171,14 +172,22 @@ test("agy steer handoff flushes and pushes prior reply on usage_update or hands 
       assert.ok(consumedIndex > completedIndex);
       assert.equal(events[consumedIndex].identity.messageId, pendingControl.identity.messageId);
 
-      await update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n\nOK-2" } });
-      await update({ sessionUpdate: "usage_update", used: 15659, size: 1048576 });
+      if (scenario.replyAfterSteer) {
+        await update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n\nOK-2" } });
+        await update({ sessionUpdate: "usage_update", used: 15659, size: 1048576 });
+      }
       responses[1]({ stopReason: "end_turn" });
       const terminal = await turn.done;
       const replies = terminal.finalMessages.filter(message => message.role === "assistant");
-      assert.equal(replies.length, 2);
-      assert.equal(replies[0].text, "1. 第一段\n2. 第二段");
-      assert.equal(replies[1].text, "\n\nOK-2");
+      if (scenario.replyAfterSteer) {
+        assert.equal(replies.length, 2);
+        assert.equal(replies[0].text, "1. 第一段\n2. 第二段");
+        assert.equal(replies[1].text, "\n\nOK-2");
+      } else {
+        assert.equal(replies.length, 1);
+        assert.match(replies[0].text, /^steer 后 agy 没有新的回复；以下是接手前已推送过的回复\n/);
+        assert.ok(replies[0].text.includes("1. 第一段\n2. 第二段"));
+      }
       assert.equal(events.filter(event => event.type === "director.notified").length, 1);
     } else {
       assert.equal(port.liveStatus().pendingMessages.length, 0);
@@ -192,6 +201,43 @@ test("agy steer handoff flushes and pushes prior reply on usage_update or hands 
       assert.equal((await turn.done).status, "completed");
     }
   }
+});
+
+test("agy steer queued while prior usage_update is in flight does not truncate the new step reply", async () => {
+  const events = [], responses = [];
+  let releaseUsage;
+  const usageGate = new Promise(resolve => { releaseUsage = resolve; });
+  const port = new AcpExecutorJobPort({ job: { id: "agy-step-order" } });
+  port.sessionId = "session";
+  port.capabilities.midTurnSteer = true;
+  port.antigravityPromptSteering = true;
+  port.adapter = new AcpEventAdapter(async event => {
+    events.push(event);
+    if (event.type === "usage.updated" && event.payload.usage.contextUsed === 100) await usageGate;
+  }, { job: port.job });
+  port.adapter.bindSession(port.sessionId);
+  port.exitPromise = new Promise(() => {});
+  port.connection = { prompt: () => new Promise(resolve => responses.push(resolve)) };
+  const update = (payload) => port.acceptSessionUpdate({ sessionId: port.sessionId, update: payload });
+
+  const turn = await port.startTurn({ sessionId: port.sessionId, prompt: [{ type: "text", text: "initial" }] });
+  const prevUsage = update({ sessionUpdate: "usage_update", used: 100, size: 1048576 });
+  const firstChunk = update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "前半段" } });
+  releaseUsage();
+  await Promise.all([prevUsage, firstChunk]);
+
+  await port.steerPrompt({ sessionId: port.sessionId, turnId: turn.turnId, prompt: [{ type: "text", text: "steer" }] });
+  responses[0]({ stopReason: "end_turn" });
+  assert.equal(port.liveStatus().pendingMessages.length, 1, "steer must stay pending while new step is open");
+  assert.equal(events.filter(event => event.type === "director.notified").length, 0, "must not push truncated prefix");
+
+  await update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "后半段" } });
+  await update({ sessionUpdate: "usage_update", used: 200, size: 1048576 });
+  const completed = events.filter(event => event.type === "message.completed" && event.payload.message.role === "assistant");
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].payload.message.text, "前半段后半段");
+  responses[1]({ stopReason: "end_turn" });
+  await turn.done;
 });
 
 

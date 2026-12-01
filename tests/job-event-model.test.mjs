@@ -83,7 +83,7 @@ test("agy pending steer stays in queuedPrompts until consumed, hides reply notif
     return event;
   };
   push("control.message.updated", { message: "new direction", mode: "steer", accepted: null, sent: true, consumed: null, pending: true }, { messageId: "m-1" });
-  assert.deepEqual(view.queuedPrompts, [{ seq: "1", mode: "steer", text: "new direction", id: "m-1" }]);
+  assert.deepEqual(view.queuedPrompts, [{ seq: "1", mode: "steer", text: "new direction", id: "m-1", turnId: "t-1" }]);
   assert.equal(view.tail.length, 0);
 
   push("message.completed", { message: { messageId: "a-1", role: "assistant", content: [{ type: "text", text: "old reply" }], text: "old reply" } }, { messageId: "a-1" });
@@ -99,6 +99,24 @@ test("agy pending steer stays in queuedPrompts until consumed, hides reply notif
   assert.equal(view.queuedPrompts.length, 1);
   push("job.cancelled", { status: "cancelled", reason: { code: "cancelled", backendCode: "cancelled", message: "cancelled", retryable: false }, completedAt: new Date().toISOString(), finalMessages: [], error: null });
   assert.deepEqual(view.queuedPrompts, []);
+});
+
+test("starting a replacement turn clears stale pending steer from the interrupted turn while keeping queued prompts", () => {
+  const view = createLiveView({ id: "job-1", executor: "acp" }, { recordId: "job-1" });
+  let seq = 0;
+  const push = (type, payload, identity = {}) => {
+    const event = createCanonicalEvent({ job: { id: "job-1" }, executor: "acp", type, identity: { sessionId: "s-1", ...identity }, payload });
+    event.seq = String(++seq);
+    applyJobEvent(view, event);
+  };
+  push("turn.started", { ordinal: 0, prompt: [] }, { turnId: "t-1" });
+  push("control.message.updated", { message: "keep queued", mode: "queued", accepted: true, queued: true, queuedJobId: "job-2" }, { turnId: "t-1" });
+  push("control.message.updated", { message: "stale steer", mode: "steer", accepted: null, sent: true, consumed: null, pending: true }, { turnId: "t-1", messageId: "m-stale" });
+  assert.equal(view.queuedPrompts.length, 2);
+
+  push("turn.completed", { status: "interrupted", reason: { code: "interrupted", backendCode: "cancelled", message: "cancelled", retryable: true }, finalMessages: [], usage: null }, { turnId: "t-1" });
+  push("turn.started", { ordinal: 0, prompt: [] }, { turnId: "t-2" });
+  assert.deepEqual(view.queuedPrompts, [{ seq: "2", text: "keep queued", jobId: "job-2" }]);
 });
 
 test("normalization preserves full source and event identity without modifying it", () => {

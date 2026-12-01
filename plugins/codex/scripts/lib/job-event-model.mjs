@@ -461,6 +461,10 @@ export function applyJobEvent(view, event, options = {}) {
       } else if (!child) {
         view.status = "running";
         view.pendingQuestion = null;
+        if (view.queuedPrompts?.length) {
+          view.queuedPrompts = view.queuedPrompts.filter((prompt) =>
+            !(prompt.mode === "steer" && (!identity.turnId || !prompt.turnId || prompt.turnId !== identity.turnId)));
+        }
         if (view._startingPrompt) {
           const prompt = view._startingPrompt;
           const selected = new Set(prompt.seqs ?? [prompt.seq]);
@@ -498,7 +502,8 @@ export function applyJobEvent(view, event, options = {}) {
       } else if (p.mode === "steer" && p.pending) {
         view.queuedPrompts ??= [];
         view.queuedPrompts.push({ seq: String(event.seq), mode: "steer", text: p.message,
-          ...(identity.messageId ? { id: identity.messageId } : {}) });
+          ...(identity.messageId ? { id: identity.messageId } : {}),
+          ...(identity.turnId ? { turnId: identity.turnId } : {}) });
         text = null;
       } else if (p.mode === "steer" && p.consumed && view.queuedPrompts) {
         view.queuedPrompts = identity.messageId

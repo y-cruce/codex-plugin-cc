@@ -82,9 +82,9 @@ test("prompt completion closes Qoder input immediately and rechecks agy steering
         assert.equal(replies.length, 1);
         release();
       } else {
-        await correction;
         await waitFor(() => replies.length === 2);
         release();
+        await correction;
         await new Promise(setImmediate);
         assert.equal(port.activeTurn?.turnId, turn.turnId);
         replies[1]({ stopReason: "end_turn" });
