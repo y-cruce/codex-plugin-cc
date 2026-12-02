@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { BROKER_BUSY_RPC_CODE, CodexAppServerClient } from "../plugins/codex/scripts/lib/app-server.mjs";
-import { createBrokerEndpoint } from "../plugins/codex/scripts/lib/broker-endpoint.mjs";
+import { createBrokerEndpoint, parseBrokerEndpoint } from "../plugins/codex/scripts/lib/broker-endpoint.mjs";
 import { ensureBrokerSession, saveBrokerSession, sendBrokerShutdown, waitForBrokerEndpoint } from "../plugins/codex/scripts/lib/broker-lifecycle.mjs";
 import { buildEnv } from "./fake-codex-fixture.mjs";
 import { BROKER_READY_MS, initGitRepo, isolateTestEnvironment, makeTempDir, run, shutdownTestBrokers, waitFor, within, closeTestBroker } from "./helpers.mjs";
@@ -52,7 +52,7 @@ async function setup(t, timeoutMs = 600000, idleTimeoutMs = 600000) {
   return { repo, env, owner, connect, thread, start, notifications, cli, requests, broker, closed, endpoint, pidFile, socketDir };
 }
 
-test("broker rejects queued and later requests after app-server protocol failure", async (t) => {
+test("broker rejects queued requests and shuts down after upstream app-server failure", async (t) => {
   const h = await setup(t);
   const control = await h.connect();
   const failure = /Failed to parse codex app-server JSONL/;
@@ -61,8 +61,12 @@ test("broker rejects queued and later requests after app-server protocol failure
     h.owner.request("thread/start", { cwd: h.repo })
   ];
   await Promise.all(requests.map((request) => assert.rejects(within(request, 1000, "failed broker request"), failure)));
+  await within(control.exitPromise, 1000, "client disconnect on upstream exit");
   await assert.rejects(within(control.request("thread/resume", { threadId: h.thread.id }),
-    1000, "later broker request"), failure);
+    1000, "later broker request"), /connection closed/);
+  assert.equal(await within(h.closed, 2000, "broker exit after upstream failure"), 1);
+  assert.equal(fs.existsSync(parseBrokerEndpoint(h.endpoint).path), false);
+  assert.equal(fs.existsSync(h.pidFile), false);
 });
 
 test("steering from another socket preserves FIFO and the owning event stream", async (t) => {

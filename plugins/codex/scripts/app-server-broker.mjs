@@ -217,12 +217,13 @@ export async function main(runtimeOptions = {}) {
 
   async function closeServer(server) {
     controls.close();
+    const serverClosed = new Promise((resolve) => server.close(resolve));
     for (const socket of sockets) {
       socket.end();
     }
     await jobs.close();
     await appClient.close().catch(() => {});
-    await new Promise((resolve) => server.close(resolve));
+    await serverClosed;
     if (listenTarget.kind === "unix" && fs.existsSync(listenTarget.path)) {
       fs.unlinkSync(listenTarget.path);
     }
@@ -451,6 +452,14 @@ export async function main(runtimeOptions = {}) {
 
   server.listen(listenTarget.path);
   resetIdleTimer();
+  appClient.exitPromise.then(async () => {
+    if (shutdownPromise) return;
+    await requestTail;
+    if (shutdownPromise) return;
+    process.stderr.write(`Upstream codex app-server exited${appClient.exitError ? `: ${appClient.exitError.message}` : "."}\n`);
+    await shutdown(server).catch(() => {});
+    process.exit(1);
+  });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
