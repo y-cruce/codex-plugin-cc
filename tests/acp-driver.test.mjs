@@ -116,14 +116,10 @@ test("new Antigravity sessions follow settings.json by default, apply effort def
   }
 });
 
-test("new cca sessions pick default effort from the active model name, honor overrides, skip missing options and leave resume untouched unless given", async () => {
+test("new cca sessions default effort to high, honor overrides, skip missing options and leave resume untouched unless given", async () => {
   for (const row of [
-    { name: "default sonnet (dsf)", effort: "max", requests: 1 },
-    { name: "explicit haiku (dsf)", overrides: { modelId: "haiku" }, model: "haiku", effort: "max", requests: 2 },
-    { name: "explicit opus (glm)", overrides: { modelId: "opus" }, model: "opus", effort: "high", requests: 2 },
-    { name: "default row dsf via description", currentModel: "default", defaultDesc: "deepseek-v4.1-flash-1017", model: "default", effort: "max", requests: 1 },
-    { name: "default row unrecognized model", currentModel: "default", defaultDesc: "Sonnet 4.6", model: "default", effort: "high", requests: 1 },
-    { name: "missing model option", omitModel: true, effort: "high", requests: 1 },
+    { name: "default model", effort: "high", requests: 1 },
+    { name: "explicit model", overrides: { modelId: "haiku" }, model: "haiku", effort: "high", requests: 2 },
     { name: "explicit effort override", overrides: { effortId: "low" }, effort: "low", requests: 1 },
     { name: "missing effort option", omitEffort: true, effort: null, requests: 0 },
     { name: "resume with restored effort", resume: true, overrides: { effortId: "max" }, effort: "max", requests: 1 },
@@ -132,9 +128,9 @@ test("new cca sessions pick default effort from the active model name, honor ove
     const configOptions = [];
     if (!row.omitModel) {
       configOptions.push({
-        type: "select", id: "model", category: "model", currentValue: row.currentModel ?? "sonnet",
+        type: "select", id: "model", category: "model", currentValue: "sonnet",
         options: [
-          { value: "default", name: "Default (recommended)", description: row.defaultDesc ?? "Sonnet" },
+          { value: "default", name: "Default (recommended)", description: "Sonnet" },
           { value: "sonnet", name: "deepseek-v4.1-flash-1017 (sonnet)", description: "Default model" },
           { value: "haiku", name: "deepseek-v4.1-flash-1017 (haiku)", description: "Fast model" },
           { value: "opus", name: "glm-5.4", description: "Opus alias" }

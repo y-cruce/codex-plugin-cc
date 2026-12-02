@@ -564,8 +564,7 @@ export class AcpExecutorJobPort {
     // Without a model override, agy keeps the model and effort from ~/.gemini/antigravity-cli/settings.json.
     const defaultEffort = !findReasoningEffortOption(response.configOptions) ? null
       : antigravity ? (modelId ? (modelId.startsWith("claude-opus-") ? "medium" : "high") : null)
-      : isClaudeCodeAcp(this.initializeResponse)
-        ? (/deepseek.*flash/i.test(currentModelLabel(response.configOptions)) ? "max" : "high")
+      : isClaudeCodeAcp(this.initializeResponse) ? "high"
       : null;
     const effortId = await this.applyReasoningEffort(response.sessionId, response,
       request.effortId ?? this.effortId ?? defaultEffort);
