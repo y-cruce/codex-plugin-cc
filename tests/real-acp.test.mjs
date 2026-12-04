@@ -80,8 +80,8 @@ test("legacy Antigravity launcher continues without checkout proxy files", {
   const proxy = path.join(ROOT, "plugins/codex/scripts/agy-acp/acp-proxy.mjs");
   assert.equal(fs.existsSync(proxy), false);
   const first = run(process.execPath, [SCRIPT, "task", "--cwd", cwd, "--executor", "acp", "--executor-command", command,
-    "--executor-args", "[]", "--executor-permissions", "allow-once", "--executor-model", "claude-opus-5-5",
-    "--executor-effort", "medium", "--json",
+    "--executor-args", "[]", "--executor-permissions", "allow-once", "--executor-model", "gemini-4-neon",
+    "--executor-effort", "high", "--json",
     `Remember this exact secret in conversation for our next turn: ${secret}. Reply LEGACY_FIRST_OK only. Do not use tools.`],
   { cwd, timeout: 80000 });
   assert.equal(first.status, 0, first.stderr);

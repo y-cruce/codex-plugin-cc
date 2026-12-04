@@ -60,7 +60,7 @@ const TOOLS = [
         executor_args: { type: 'array', items: { type: 'string' }, description: 'EXECUTOR_ARGS: arguments for the ACP executable; dsh defaults to --profile acp.' },
         executor_permissions: { type: 'string', enum: ['ask', 'allow-once'], description: 'ACP tool permission policy. dsh/agy/cca default allow-once; agy native questions always wait for the director. ask forwards actual permission requests; it does not undo Qoder bypass mode.' },
         executor_mode: { type: 'string', description: 'EXECUTOR_MODE for a non-Codex executor; cca defaults to bypassPermissions.' },
-        executor_effort: { type: 'string', description: 'EXECUTOR_EFFORT for ACP. Without a model override, new agy sessions follow ~/.gemini/antigravity-cli/settings.json; an explicitly chosen model defaults to high, Opus to medium (when the model exposes an effort option). New cca sessions default to high; cca continue re-applies the last confirmed effort unless explicitly supplied, while other executors keep their existing effort.' },
+        executor_effort: { type: 'string', description: 'EXECUTOR_EFFORT for ACP. Without a model override, new agy sessions follow ~/.gemini/antigravity-cli/settings.json; an explicitly chosen model defaults to high (when the model exposes an effort option). New cca sessions default to high; cca continue re-applies the last confirmed effort unless explicitly supplied, while other executors keep their existing effort.' },
         swarm: { type: 'boolean', description: 'SWARM: run as an agy /swarm coordinator for large multi-part tasks (new investigate or implement on agy/antigravity only; preview and quota heavy).' },
       },
       required: ['mode', 'name', 'brief'],
