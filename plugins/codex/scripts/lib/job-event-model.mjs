@@ -1,4 +1,7 @@
+import { executorView } from "./executor-view.mjs";
 import { DEFAULT_INPUT_TIMEOUT_MS } from "./live-turn-control.mjs";
+
+export { executorView };
 
 const oneLine = (text) => String(text ?? "").replace(/\r?\n/g, " ⏎ ");
 // A row is one line, so a preview is flattened -- except a message's, whose
@@ -249,19 +252,6 @@ export function jobConfig(job) {
       effort: trimmed(job.executorEffort) ?? (job.executorSessionId ? null : trimmed(request.executorEffort)) };
   }
   return { model: trimmed(request.model), effort: trimmed(request.effort) };
-}
-
-// The executor label a task list shows. An ACP dispatch is not always Qoder:
-// the command it was launched from names dsh, qoder, or some other agent, and a
-// record written before the launch was observed has nothing else to go on.
-export function executorView(job) {
-  const executor = job?.executor ?? "codex";
-  const command = String(job?.request?.executorCommand ?? "").replace(/\\/g, "/").split("/").at(-1);
-  const acpLabel = /^dsh(?:-[\w-]+)?(?:\.(?:exe|cmd))?$/i.test(command) ? "DSH"
-    : /^qoder(?:cli)?(?:\.(?:exe|cmd))?$/i.test(command) ? "Qoder"
-    : /^agy(?:_acp_server)?(?:\.(?:par|exe))?$/i.test(command) ? "Antigravity"
-    : /^(?:cc-acp|claude-agent-acp)(?:\.(?:mjs|js|exe|cmd))?$/i.test(command) ? "CCA" : "ACP";
-  return { kind: executor, label: executor === "acp" ? acpLabel : "Codex" };
 }
 
 export function createLiveView(job, options = {}) {

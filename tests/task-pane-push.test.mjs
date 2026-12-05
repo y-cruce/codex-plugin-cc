@@ -1064,20 +1064,23 @@ test("discovery drops seventy old roots and finds a piped dispatch while the cur
   const held = pane.holdThreadsRead();
   const polling = pane.tick();
   await held.reading;
-  pane.files.set(`${base}/new/jobs/new-job.json`, { id: "new-job", label: "New job", sessionId: "session", workspaceRoot: "/work/new", status: "queued", createdAt: new Date(now).toISOString() });
+  pane.files.set(`${base}/new/jobs/new-job.json`, { id: "new-job", label: "New job", sessionId: "session", workspaceRoot: "/work/new",
+    status: "queued", createdAt: new Date(now).toISOString(), executor: "acp", request: { executorCommand: "/usr/local/bin/agy" } });
   await pane.tick();
-  assert.match(await pane.render(), /New job/, "the independent discovery timer does not join the pending poll");
+  assert.match(await pane.render(), /New job · Antigravity/, "the independent discovery timer shows the ACP executor before binding");
   await pane.dispatched("bash dispatch.sh dispatch < brief | tr '\\n' ' '; cd /work; git status");
   assert.match(await pane.render(), /New job/);
   assert.match(await pane.render(), /queued/);
-  pane.files.set(`${base}/new/job-history/new-job/live-view.json`, { ...pane.live, jobId: "new-job", recordId: undefined, label: "New job", activeRoundId: undefined, latestRoundId: undefined, history: { continuity: "legacy", committedSeq: "0" } });
+  const acpView = { ...pane.live, jobId: "new-job", label: "New job", executor: { kind: "acp", label: "Antigravity" } };
+  pane.files.set(`${base}/new/job-history/new-job/live-view.json`, { ...acpView, recordId: undefined, activeRoundId: undefined, latestRoundId: undefined, history: { continuity: "legacy", committedSeq: "0" } });
   await pane.dispatched("bash dispatch.sh dispatch < brief");
   pane.files.set(`${base}/new/job-index/new-job.json`, { schemaVersion: 1, jobId: "new-job", roundId: "new-job", recordId: "record-new" });
-  pane.files.set(`${base}/new/thread-records/record-new/live-view.json`, { ...pane.live, jobId: "new-job", recordId: "record-new", label: "New job", activeRoundId: "new-job", latestRoundId: "new-job" });
+  pane.files.set(`${base}/new/thread-records/record-new/live-view.json`, { ...acpView, recordId: "record-new", activeRoundId: "new-job", latestRoundId: "new-job" });
   pane.files.set(`${base}/new/jobs/new-job.json`, { ...pane.files.get(`${base}/new/jobs/new-job.json`), status: "running" });
   await pane.dispatched("bash dispatch.sh dispatch < brief | tr '\\n' ' '");
   const rendered = await pane.render();
   assert.match(rendered, /codex_tab_record-new/);
+  assert.match(rendered, /New job · Antigravity/);
   assert.doesNotMatch(rendered, /codex_tab_new-job/, "binding replaces the provisional row even at the same job mtime");
   held.release();
   await polling;

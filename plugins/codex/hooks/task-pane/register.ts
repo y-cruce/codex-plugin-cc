@@ -1,4 +1,5 @@
 import type { EngineInterface, On } from 'claude-code'
+import { executorView } from '../../scripts/lib/executor-view.mjs'
 import { admitDirector, bindDirector, directorIngress, forwardDirectorEvents } from '../director-channel/register.ts'
 import type { DirectorChannel, DirectorEvent } from '../director-channel/register.ts'
 import { companionEnv, DELIVERY, directorTools, discard, scratch, startDirectorTools } from '../director-tools/register.ts'
@@ -825,6 +826,7 @@ async function scanRoots($: EngineInterface, state: State) {
           state.provisional.add(job.id)
           state.views.set(job.id, {
             schemaVersion: 1, jobId: job.id, label: job.label ?? job.title ?? job.id, status: job.status,
+            executor: executorView(job),
             startedAt: job.startedAt ?? job.createdAt ?? new Date(now).toISOString(), endedAt: job.completedAt ?? null,
             threadId: null, turnId: null, prompt: briefText(job.request?.prompt), activeCommands: [], lastMessage: null,
             files: [], usage: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, complete: false },
