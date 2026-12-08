@@ -83,7 +83,7 @@ test("the tools are registered in the prompt's tool list only where dispatch.sh 
   assert.ok(dispatchSchema.mode.enum.includes("fork"));
   assert.equal(dispatchSchema.swarm.type, "boolean");
   const executors = dispatchSchema.executor.enum;
-  assert.ok(["antigravity", "agy", "cca"].every(name => executors.includes(name)));
+  assert.ok(["antigravity", "agy", "cca", "freehand"].every(name => executors.includes(name)));
   assert.deepEqual(installed.tools.context, { worker: WORKER, companion: COMPANION, tmp: "/tmp", data: null });
 
   const missing = harness({ files: [COMPANION] });

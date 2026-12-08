@@ -1,4 +1,6 @@
+import childProcess from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -9,6 +11,7 @@ import { AcpEventAdapter } from "../plugins/codex/scripts/lib/executors/acp-even
 import { listJobs, upsertJob, writeJobFile } from "../plugins/codex/scripts/lib/state.mjs";
 import { createJobRecord, runTrackedJob } from "../plugins/codex/scripts/lib/tracked-jobs.mjs";
 import { BROKER_READY_MS, isolateTestEnvironment, makeTempDir, run } from "./helpers.mjs";
+import { createFakeAcpProcess } from "./fake-acp-agent.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const AGENT = path.join(ROOT, "tests/fake-acp-agent.mjs");
@@ -291,4 +294,82 @@ test("AcpEventAdapter normalizes agy 512K model context size and follows config_
     configOptions: [{ type: "select", id: "model", currentValue: "gemini-4-neon-high" }] } });
   await adapter.accept({ sessionId: "session-1", update: { sessionUpdate: "usage_update", used: 418105, size: 1048576 } });
   assert.equal(events.at(-1).payload.usage.contextSize, 524288);
+});
+
+test("resumeSession falls back to session/load without leaking replay and preserves session/resume", async (t) => {
+  isolateTestEnvironment(t);
+  let configure = null;
+  t.mock.method(childProcess, "spawn", (_command, _args, { env }) => createFakeAcpProcess(env, configure));
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  const cases = [
+    { name: "loadSession only uses session/load and discards history replay", resume: false, load: true, expectedMethod: "session/load" },
+    { name: "both resume and loadSession still prefer session/resume", resume: true, load: true, expectedMethod: "session/resume" },
+    { name: "neither resume nor loadSession fails with UNSUPPORTED_CAPABILITY", resume: false, load: false, reject: true },
+  ];
+
+  for (const row of cases) {
+    const cwd = fs.realpathSync(makeTempDir());
+    const job = { id: `load-fallback-${row.name.split(" ")[0]}`, executor: "acp", workspaceRoot: cwd, status: "running" };
+    writeJobFile(cwd, job.id, job);
+    upsertJob(cwd, job);
+    const calls = [];
+    configure = (agent) => {
+      agent.initialize = async () => ({
+        protocolVersion: 1,
+        agentInfo: { name: row.resume ? "resume-agent" : "freehand", version: "test" },
+        agentCapabilities: {
+          loadSession: row.load,
+          ...(row.resume ? { sessionCapabilities: { resume: {} } } : {})
+        },
+        authMethods: []
+      });
+      agent.resumeSession = async (params) => {
+        calls.push({ method: "session/resume", params });
+        return {};
+      };
+      agent.loadSession = async (params) => {
+        calls.push({ method: "session/load", params });
+        await agent.update(params.sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "old user" } });
+        await agent.update(params.sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "old thought" } });
+        await agent.update(params.sessionId, { sessionUpdate: "tool_call", toolCallId: "old-tool", title: "Old tool", kind: "execute", status: "in_progress" });
+        await agent.update(params.sessionId, { sessionUpdate: "tool_call_update", toolCallId: "old-tool", status: "completed" });
+        await agent.update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OLD REPLAY ANSWER" } });
+        return {};
+      };
+      agent.prompt = async (params) => {
+        await agent.update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "FRESH REPLY" } });
+        return { stopReason: "end_turn" };
+      };
+    };
+
+    const port = await openAcpExecutorJob({ cwd, job, command: process.execPath, args: [AGENT] });
+    const events = [];
+    const pump = (async () => { for await (const event of port.events()) events.push(event); })();
+    try {
+      if (row.reject) {
+        await assert.rejects(
+          () => port.resumeSession({ sessionId: "sess-1", cwd, mcpServers: [] }),
+          (error) => error.code === "UNSUPPORTED_CAPABILITY",
+          row.name
+        );
+        assert.equal(calls.length, 0, row.name);
+        continue;
+      }
+      await port.resumeSession({ sessionId: "sess-1", cwd, mcpServers: [] });
+      assert.deepEqual(calls.map((entry) => entry.method), [row.expectedMethod], row.name);
+      const turn = await port.startTurn({ sessionId: "sess-1", prompt: [{ type: "text", text: "next" }] });
+      const terminal = await turn.done;
+      assert.deepEqual(terminal.finalMessages.map((msg) => [msg.role, msg.text]), [["assistant", "FRESH REPLY"]], row.name);
+      assert.equal(JSON.stringify(events).includes("OLD REPLAY"), false, row.name);
+      assert.equal(JSON.stringify(events).includes("old-tool"), false, row.name);
+    } finally {
+      await port.close();
+      await pump;
+    }
+  }
 });

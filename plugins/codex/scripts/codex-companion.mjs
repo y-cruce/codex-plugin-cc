@@ -446,7 +446,7 @@ function normalizeWorkspaceRoots(cwd, values) {
 
 function executorPreset(value) {
   if (value == null) return null;
-  if (!["codex", "acp", "qoder", "dsh", "antigravity", "agy", "cca"].includes(value)) throw new Error(`Unknown executor: ${value}`);
+  if (!["codex", "acp", "qoder", "dsh", "antigravity", "agy", "cca", "freehand"].includes(value)) throw new Error(`Unknown executor: ${value}`);
   return value === "agy" ? "antigravity" : value;
 }
 
@@ -458,6 +458,7 @@ function trackedPreset(job, request) {
       command.includes("/agy-acp/acp-proxy.mjs")) return "antigravity";
   if (/^dsh(?:-acp)?$/.test(path.basename(command))) return "dsh";
   if (/^qoder(?:cli)?$/.test(path.basename(command))) return "qoder";
+  if (/^freehand(?:-acp)?(?:\.(?:sh|mjs|js|exe|cmd))?$/i.test(path.basename(command))) return "freehand";
   return null;
 }
 

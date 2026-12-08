@@ -876,6 +876,9 @@ test("executorView maps ACP launcher commands including cc-acp and claude-agent-
     [{ executor: "acp", request: { executorCommand: "dsh-acp" } }, { kind: "acp", label: "DSH" }],
     [{ executor: "acp", request: { executorCommand: "qodercli" } }, { kind: "acp", label: "Qoder" }],
     [{ executor: "acp", request: { executorCommand: "agy_acp_server.par" } }, { kind: "acp", label: "Antigravity" }],
+    [{ executor: "acp", request: { executorCommand: "/Users/test/.local/bin/freehand" } }, { kind: "acp", label: "Freehand" }],
+    [{ executor: "acp", request: { executorCommand: "/repo/skills/code-director/scripts/freehand-acp.sh" } }, { kind: "acp", label: "Freehand" }],
+    [{ executor: "acp", request: { executorCommand: "freehand" } }, { kind: "acp", label: "Freehand" }],
     [{ executor: "acp", request: { executorCommand: "other-agent" } }, { kind: "acp", label: "ACP" }],
     [{ executor: "codex" }, { kind: "codex", label: "Codex" }],
   ];

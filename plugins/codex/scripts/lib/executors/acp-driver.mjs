@@ -255,6 +255,7 @@ export class AcpExecutorJobPort {
     this.replacementPrompt = null;
     this.stderr = "";
     this.startupPhase = "initialize";
+    this.loadSessionFallback = false;
     this.updateTail = Promise.resolve();
     this.backgroundTimeoutMs = 30 * 60 * 1000;
     this.backgroundPollMs = 1000;
@@ -349,7 +350,9 @@ export class AcpExecutorJobPort {
       clientCapabilities: { elicitation: { form: {} }, plan: {} }, clientInfo: { name: "codex-companion", version: "1" } });
     this.adapter.streamedToolInput = isClaudeCodeAcp(this.initializeResponse);
     const sessionCaps = this.initializeResponse.agentCapabilities?.sessionCapabilities ?? {};
-    this.capabilities.resumeSession = Boolean(sessionCaps.resume);
+    const canLoadSession = Boolean(this.initializeResponse.agentCapabilities?.loadSession);
+    this.loadSessionFallback = !sessionCaps.resume && canLoadSession;
+    this.capabilities.resumeSession = Boolean(sessionCaps.resume) || canLoadSession;
     this.capabilities.forkSession = Boolean(sessionCaps.fork);
     this.capabilities.sessionModes = false;
     this.steeringExtension = this.initializeResponse._meta?.steering?.supported === true ||
@@ -572,10 +575,12 @@ export class AcpExecutorJobPort {
   }
 
   async resumeSession(request) {
-    this.startupPhase = "session/resume";
+    this.startupPhase = this.loadSessionFallback ? "session/load" : "session/resume";
     if (!this.capabilities.resumeSession) throw Object.assign(new Error("ACP agent does not support session/resume."), { code: "UNSUPPORTED_CAPABILITY" });
     const { params } = this.sessionRequest(request);
-    const response = await this.connection.resumeSession({ sessionId: request.sessionId, ...params });
+    const response = (this.loadSessionFallback
+      ? await this.connection.loadSession({ sessionId: request.sessionId, cwd: params.cwd, mcpServers: params.mcpServers })
+      : await this.connection.resumeSession({ sessionId: request.sessionId, ...params })) ?? {};
     this.startupPhase = "ready";
     await this.applyMode(request.sessionId, response, request.modeId ?? this.modeId);
     // A resumed session keeps the model it was created on. The default is ours
