@@ -1306,7 +1306,7 @@ async function pollOnce($: EngineInterface, state: State) {
     // dispatched yet" -- the list the body works from had dropped them all.
     if (visibleThreads(state).length && !state.opened && !state.dismissed) {
       state.opened = true
-      const opened = await $.ui.open({ id: PANE, title: 'Codex tasks', closeOnEscape: true, rows: 24 })
+      const opened = await $.ui.open({ id: PANE, title: 'Codex tasks', closeOnEscape: true, rows: 24, backgroundColor: 'transparent' })
         .catch(error => {
           state.opened = false
           $.ui.log(`Codex tasks pane: ${error instanceof Error ? error.message : String(error)}`, { to: 'debug' })
@@ -1802,7 +1802,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     state.opened = true
     state.dismissed = false
     if (state.key) writeStore($, state, `${state.key}:dismissed`, false)
-    const opened = await $.ui.open({ id: PANE, title: 'Codex tasks', focus: true, closeOnEscape: true, rows: 24 })
+    const opened = await $.ui.open({ id: PANE, title: 'Codex tasks', focus: true, closeOnEscape: true, rows: 24, backgroundColor: 'transparent' })
     state.shown = opened.isPlaced === true
     $.ui.invalidate('ui.render')
     if (opened.isPlaced === false) return { text: `Codex tasks · could not show pane: ${opened.reason}` }
@@ -1841,7 +1841,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
         state.opened = true
         state.dismissed = false
         if (state.key) writeStore($, state, `${state.key}:dismissed`, false)
-        const opened = await $.ui.open({ id: PANE, title: 'Codex tasks', focus: true, closeOnEscape: true, rows: 24 })
+        const opened = await $.ui.open({ id: PANE, title: 'Codex tasks', focus: true, closeOnEscape: true, rows: 24, backgroundColor: 'transparent' })
         state.shown = opened.isPlaced === true
         if (opened.isPlaced === false) $.ui.toast(`Codex tasks · could not show pane: ${opened.reason}`)
       },

@@ -153,8 +153,10 @@ export function paneBody(
 ) {
   const { Box, Text, Button } = ui
   const width = Math.max(1, columns - PANE_PADDING_LEFT - PANE_PADDING_RIGHT)
+  const trimmedBackground = background?.trim()
+  const backgroundColor = trimmedBackground && trimmedBackground !== 'transparent' ? trimmedBackground : undefined
   if (!threads.length) {
-    return Box({ flexDirection: 'column', backgroundColor: background, width: columns, height: rows, paddingLeft: PANE_PADDING_LEFT, paddingRight: PANE_PADDING_RIGHT, children: [
+    return Box({ flexDirection: 'column', ...(backgroundColor ? { backgroundColor } : {}), width: columns, height: rows, paddingLeft: PANE_PADDING_LEFT, paddingRight: PANE_PADDING_RIGHT, children: [
       Text({ dimColor: true, children: 'No tasks dispatched from this session yet.' }),
       Box({ flexGrow: 1 }),
     ] })
@@ -264,19 +266,16 @@ export function paneBody(
       ...(errorNotice ? [Text({ color: 'red', wrap: 'truncate-end', children: clip(errorNotice, width) })] : []),
     ]
   })()
-  // The pane's own ground is a mid grey the engine paints, which reads as a slab
-  // in the middle of a dark session. There is no value meaning "the terminal's
-  // own", so the colour is a plugin option; empty keeps the engine's.
-  // The trace takes the height that is going: a shorter one leaves the ground
-  // showing to the foot of the pane rather than the mid grey the engine paints
-  // under an element that stops early.
+  // The pane opens with backgroundColor: 'transparent' so it inherits the
+  // terminal's default background unless the user configures paneBackground.
+  // When an explicit colour is set, minHeight fills the pane body with it.
   // Tab walks the pane's buttons in tree order and keeps its place as a count,
   // not as an element. With the trace first, a fold coming or going above the
   // list moved that count onto another button without a move being made:
   // switching to a task whose trace has more folds left the ring on a fold.
   // The list goes first in the tree and column-reverse draws it at the foot,
   // so its rows keep their places whatever the trace does.
-  return Box({ flexDirection: 'column-reverse', backgroundColor: background, width: columns, minHeight: rows, paddingLeft: PANE_PADDING_LEFT, paddingRight: PANE_PADDING_RIGHT, children: [
+  return Box({ flexDirection: 'column-reverse', ...(backgroundColor ? { backgroundColor } : {}), width: columns, minHeight: rows, paddingLeft: PANE_PADDING_LEFT, paddingRight: PANE_PADDING_RIGHT, children: [
     // Without the composer, the list would sit against the pane's bottom edge,
     // which the engine draws in its own grey.
     ...(composer ? [] : [Text({ children: ' ' })]),

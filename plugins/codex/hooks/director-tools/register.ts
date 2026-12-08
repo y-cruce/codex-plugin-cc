@@ -284,7 +284,11 @@ async function serve($: EngineInterface, context: Context, name: string, input: 
       if (!job) return { deny: 'job is required' }
       const picked = await pickCwd($, context, '--job-cwd', job, cwd, 'job')
       if ('deny' in picked) return picked
-      const file = await scratch($, context, '.json', JSON.stringify(answers))
+      // Callers keep writing { q1: "label" } or { q1: ["label"] } for the
+      // { q1: { answers: ["label"] } } the worker wants: wrap those forms.
+      const wrapped = Object.fromEntries(Object.entries(answers as Record<string, unknown>).map(([id, value]) =>
+        [id, typeof value === 'string' || Array.isArray(value) ? { answers: [value].flat() } : value]))
+      const file = await scratch($, context, '.json', JSON.stringify(wrapped))
       return run($, context, ['bash', context.worker, 'answer', job, text(input.request), file, '--cwd', picked.cwd], picked.cwd, 120_000)
         .finally(() => discard($, file))
     }

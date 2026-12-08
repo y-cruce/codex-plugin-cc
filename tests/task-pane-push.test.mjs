@@ -2368,3 +2368,45 @@ test("pane composer maps steer/queue/interrupt to companion argv, derives plugin
     assert.match(narrow, /still busy/);
   }
 });
+
+test("pane opens with transparent background and paints root Box only when paneBackground is configured", async () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL("../plugins/codex/.claude-plugin/plugin.json", import.meta.url), "utf8"));
+  assert.equal(manifest.userConfig.paneBackground.default, "");
+
+  // All three ui.open entry points (auto-open, /codex:tasks, AbovePrompt button) pass backgroundColor: 'transparent'.
+  const pane = await paneHarness(new Map(), undefined, "session", { watch: false });
+  assert.equal(pane.opened.length, 1);
+  assert.equal(pane.opened[0].backgroundColor, "transparent");
+  await pane.close("person");
+  const band = await pane.band();
+  await band.children[0].onPress();
+  assert.equal(pane.opened.length, 2);
+  assert.equal(pane.opened[1].backgroundColor, "transparent");
+  await pane.close("person");
+  await pane.command("");
+  assert.equal(pane.opened.length, 3);
+  assert.equal(pane.opened[2].backgroundColor, "transparent");
+
+  const node = (type) => (props) => ({ type, props, children: Array.isArray(props.children) ? props.children : props.children != null ? [props.children] : [] });
+  const ui = Object.fromEntries(["Box", "Text", "Code", "Markdown", "Button"].map((type) => [type, node(type)]));
+  const thread = {
+    schemaVersion: 1, recordId: "task-bg", jobId: "task-bg", label: "bg", status: "completed",
+    startedAt: "2026-09-21T01:00:00Z", endedAt: "2026-09-21T01:01:00Z", threadId: "t", turnId: null,
+    activeCommands: [], lastMessage: null, files: [], usage: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, complete: true },
+    pendingQuestion: null, history: { committedSeq: "1", continuity: "complete" }, tail: [],
+  };
+  for (const [input, expected] of [
+    [undefined, undefined],
+    ["", undefined],
+    ["   ", undefined],
+    ["transparent", undefined],
+    ["#1e1e1e", "#1e1e1e"],
+    [" rgb(42,42,42) ", "rgb(42,42,42)"],
+  ]) {
+    for (const threads of [[], [thread]]) {
+      const root = paneBody(ui, threads, 80, 20, Date.parse(thread.endedAt), null, () => {}, input);
+      assert.equal(root.props.backgroundColor, expected);
+      assert.equal("backgroundColor" in root.props, expected !== undefined);
+    }
+  }
+});

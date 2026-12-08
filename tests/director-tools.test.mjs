@@ -158,10 +158,12 @@ test("answer writes the answers map as JSON for dispatch.sh answer", async () =>
   const h = harness({ stdout: "ANSWERED job=j request=0\n" });
   await startDirectorTools(h.$, h.tools);
   const answers = { q1: { answers: ["yes"] } };
-  assert.deepEqual(await h.call("answer", { job: "j", cwd: "/repo", request: "0", answers }), { result: "ANSWERED job=j request=0" });
+  // Bare strings and arrays, the shape callers keep sending, are wrapped.
+  assert.deepEqual(await h.call("answer", { job: "j", cwd: "/repo", request: "0", answers: { ...answers, q1_other: "yes, why", q2: ["a", "b"] } }),
+    { result: "ANSWERED job=j request=0" });
   const [{ argv }] = h.runs;
   assert.deepEqual([argv[2], argv[3], argv[4]], ["answer", "j", "0"]);
-  assert.deepEqual(JSON.parse(h.writes.get(argv[5])), answers);
+  assert.deepEqual(JSON.parse(h.writes.get(argv[5])), { ...answers, q1_other: { answers: ["yes, why"] }, q2: { answers: ["a", "b"] } });
   assert.deepEqual(await h.call("answer", { job: "j", cwd: "/repo", request: "0", answers: [] }), { deny: "answers must be an object keyed by question id" });
   h.$.process.run = async () => { throw new Error("aborted: still running after 120000ms"); };
   assert.deepEqual(await h.call("answer", { job: "j", cwd: "/repo", request: "0", answers }), {
