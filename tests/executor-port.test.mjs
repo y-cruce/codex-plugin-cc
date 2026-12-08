@@ -168,7 +168,6 @@ test("Codex driver passes request_user_input config, optional runtimeWorkspaceRo
       requests.push({ method, params });
       if (method === "thread/start") return { thread: { id: "thr-1" } };
       if (method === "thread/resume") return { thread: { id: params.threadId } };
-      if (method === "thread/fork") return { thread: { id: "thr-2" } };
       if (method === "turn/start") return { turn: { id: "turn-1", status: "completed" } };
       if (method === "thread/compact/start") {
         if (compactUnsupported) throw Object.assign(new Error("Unsupported method"), { rpcCode: -32601 });
@@ -196,20 +195,16 @@ test("Codex driver passes request_user_input config, optional runtimeWorkspaceRo
   await port.startSession({ cwd: "/repo", persistThread: true, workspaceRoots: ["/repo", "/other"] });
   await port.startTurn({ sessionId: "thr-1", prompt: "go", sandbox: "read-only", workspaceRoots: ["/repo", "/other"] });
   await port.resumeSession({ sessionId: "thr-1", cwd: "/repo" });
-  await port.forkSession({ sessionId: "thr-1", cwd: "/repo", workspaceRoots: ["/other"] });
   await port.close();
 
   const startReq = requests.find((r) => r.method === "thread/start");
   const turnReq = requests.find((r) => r.method === "turn/start");
   const resumeReq = requests.find((r) => r.method === "thread/resume");
-  const forkReq = requests.find((r) => r.method === "thread/fork");
   assert.deepEqual(startReq.params.config, { "features.default_mode_request_user_input": true });
   assert.deepEqual(startReq.params.runtimeWorkspaceRoots, ["/repo", "/other"]);
   assert.deepEqual(turnReq.params.runtimeWorkspaceRoots, ["/repo", "/other"]);
   assert.deepEqual(resumeReq.params.config, { "features.default_mode_request_user_input": true });
   assert.equal("runtimeWorkspaceRoots" in resumeReq.params, false);
-  assert.deepEqual(forkReq.params.config, { "features.default_mode_request_user_input": true });
-  assert.deepEqual(forkReq.params.runtimeWorkspaceRoots, ["/other"]);
 
   await unsubscribeCodexThread({ request: async () => { throw Object.assign(new Error("old server"), { rpcCode: -32601 }); } }, "thr-1");
 

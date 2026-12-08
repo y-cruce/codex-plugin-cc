@@ -23,7 +23,7 @@ const HEADERS: [field: string, header: string][] = [
 const CWD = { type: 'string', description: 'Absolute path of the repository (or worktree) the job runs in.' }
 const DISPATCH_CWD = {
   type: 'string',
-  description: 'Absolute path of the repository (or worktree) the job runs in. Required for new tasks; for continue and fork, a thread recorded in a single repository in this session uses that repository (ignoring `cwd`), otherwise `cwd` is used and required.',
+  description: 'Absolute path of the repository (or worktree) the job runs in. Required for new tasks; for continue, a thread recorded in a single repository in this session uses that repository (ignoring `cwd`), otherwise `cwd` is used and required.',
 }
 const JOB_CWD = {
   type: 'string',
@@ -44,19 +44,19 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        mode: { type: 'string', enum: ['investigate', 'implement', 'continue', 'fork', 'review', 'adversarial-review'] },
+        mode: { type: 'string', enum: ['investigate', 'implement', 'continue', 'review', 'adversarial-review'] },
         name: { type: 'string', description: 'Three to eight words saying what the task does; never a job id or a mode name.' },
         cwd: DISPATCH_CWD,
         brief: { type: 'string', description: 'The task brief. For adversarial-review, provide the focus text. For standard review, use a brief placeholder.' },
-        thread: { type: 'string', description: 'THREAD: the thread to continue or fork from (required for mode continue and mode fork).' },
+        thread: { type: 'string', description: 'THREAD: the thread to continue (required for mode continue).' },
         base: { type: 'string', description: 'BASE: the base ref for review modes.' },
         commit: { type: 'string', description: 'COMMIT: a commit ref for Freehand review modes. Mutually exclusive with base.' },
-        write: { type: 'boolean', description: 'WRITE: continue or fork write intent. Default full sandbox already permits writes; ACP permissions are controlled by the agent. State read-only intent in the brief.' },
+        write: { type: 'boolean', description: 'WRITE: continue write intent. Default full sandbox already permits writes; ACP permissions are controlled by the agent. State read-only intent in the brief.' },
         effort: { type: 'string', description: 'EFFORT: only when the skill says to escalate.' },
         model: { type: 'string', description: 'MODEL: agy uses $CODEX_COMPANION_ANTIGRAVITY_MODEL if set, otherwise follows ~/.gemini/antigravity-cli/settings.json; set for an explicit override.' },
         siblings: { type: 'string', description: 'SIBLINGS: one line naming the other running tasks.' },
         sandbox: { type: 'string', enum: ['full', 'network', 'default'], description: 'SANDBOX: only when the user asks.' },
-        executor: { type: 'string', enum: ['codex', 'qoder', 'dsh', 'antigravity', 'agy', 'cca', 'freehand', 'acp'], description: 'EXECUTOR: omitted uses $CODEX_DIRECTOR_EXECUTOR, else codex. Reviews default to Codex and accept explicit freehand. Continue and fork restore their source thread executor and ACP launch configuration, rejecting a mismatch. agy aliases antigravity and launches the installed CLI with acp; cca runs ~/.local/bin/cc-acp, else claude-agent-acp on PATH; freehand marks cwd trusted via Freehand\'s set_trust then runs freehand acp.' },
+        executor: { type: 'string', enum: ['codex', 'qoder', 'dsh', 'antigravity', 'agy', 'cca', 'freehand', 'acp'], description: 'EXECUTOR: omitted uses $CODEX_DIRECTOR_EXECUTOR, else codex. Reviews default to Codex and accept explicit freehand. Continue restores its source thread executor and ACP launch configuration, rejecting a mismatch. agy aliases antigravity and launches the installed CLI with acp; cca runs ~/.local/bin/cc-acp, else claude-agent-acp on PATH; freehand marks cwd trusted via Freehand\'s set_trust then runs freehand acp.' },
         executor_command: { type: 'string', description: 'EXECUTOR_COMMAND: override the ACP executable.' },
         executor_args: { type: 'array', items: { type: 'string' }, description: 'EXECUTOR_ARGS: arguments for the ACP executable; dsh defaults to --profile acp, freehand defaults to ["acp"] (with model/executor_effort prepended as --model/--effort).' },
         executor_permissions: { type: 'string', enum: ['ask', 'allow-once'], description: 'ACP tool permission policy. dsh/agy/cca default allow-once; agy native questions always wait for the director. ask forwards actual permission requests; it does not undo Qoder bypass mode.' },
@@ -258,7 +258,7 @@ async function serve($: EngineInterface, context: Context, name: string, input: 
   switch (name) {
     case 'dispatch': {
       const mode = text(input.mode)
-      const picked = mode === 'continue' || mode === 'fork'
+      const picked = mode === 'continue'
         ? await pickCwd($, context, '--thread-cwd', text(input.thread).trim(), cwd, 'thread')
         : cwd ? { cwd } : { deny: 'cwd is required for new tasks' }
       if ('deny' in picked) return picked

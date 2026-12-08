@@ -95,7 +95,7 @@ function printUsage() {
       "  node scripts/codex-companion.mjs setup [--enable-review-gate|--disable-review-gate] [--json]",
       "  node scripts/codex-companion.mjs review [--label <text>] [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>] [--sandbox <read-only|workspace-write|danger-full-access>]",
       "  node scripts/codex-companion.mjs adversarial-review [--label <text>] [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>] [--sandbox <read-only|workspace-write|danger-full-access>] [focus text]",
-      "  node scripts/codex-companion.mjs task [--label <text>] [--background] [--write] [--sandbox <read-only|workspace-write|danger-full-access>] [--network] [--workspace-root <path>] [--thread <id>|--fork-thread <id>|--resume-last|--resume|--fresh] [--allow-other-repo] [--model <model>] [--effort <none|minimal|low|medium|high|xhigh|max|ultra>] [prompt]",
+      "  node scripts/codex-companion.mjs task [--label <text>] [--background] [--write] [--sandbox <read-only|workspace-write|danger-full-access>] [--network] [--workspace-root <path>] [--thread <id>|--resume-last|--resume|--fresh] [--allow-other-repo] [--model <model>] [--effort <none|minimal|low|medium|high|xhigh|max|ultra>] [prompt]",
       "  node scripts/codex-companion.mjs compact <job-id>|--thread <thread-id> [--cwd <repo>] [--json]",
       "  node scripts/codex-companion.mjs transfer [--source <claude-jsonl>] [--json]",
       "  node scripts/codex-companion.mjs status [job-id] [--all] [--json]",
@@ -410,7 +410,7 @@ function requireTrackedThreadForWorkspace(workspaceRoot, threadId, executor = "c
   );
 }
 
-function ensureThreadIdle(workspaceRoot, threadId, action = "forking") {
+function ensureThreadIdle(workspaceRoot, threadId, action = "compacting") {
   const brokerFailures = new Map();
   for (const candidate of sortJobsNewestFirst(listJobs(workspaceRoot))) {
     if (!isActiveJobStatus(candidate.status)) continue;
@@ -661,8 +661,8 @@ async function executeTaskRun(request) {
   const workspaceRoot = resolveWorkspaceRoot(request.cwd);
   const availability = request.executor === "codex" ? ensureCodexAvailable(request.cwd) : undefined;
   const workspaceAvailability = request.cwd === workspaceRoot ? availability : undefined;
-  if (request.forkThreadId || (request.resumeThreadId && !request.allowOtherRepo)) {
-    requireTrackedThreadForWorkspace(workspaceRoot, request.forkThreadId || request.resumeThreadId, request.executor);
+  if (request.resumeThreadId && !request.allowOtherRepo) {
+    requireTrackedThreadForWorkspace(workspaceRoot, request.resumeThreadId, request.executor);
   }
 
   const taskMetadata = buildTaskRunMetadata({
@@ -672,7 +672,6 @@ async function executeTaskRun(request) {
   });
 
   let resumeThreadId = request.resumeThreadId ?? null;
-  const forkThreadId = request.forkThreadId ?? null;
   if (request.resumeLast) {
     const latestThread = await resolveLatestTrackedTaskThread(workspaceRoot, {
       excludeJobId: request.jobId,
@@ -697,7 +696,7 @@ async function executeTaskRun(request) {
       const queuedJob = { ...buildTaskJob(workspaceRoot, metadata, request.write, request.sandbox, request.network, label, "acp"),
         ...(request.executorMode ? { executorMode: request.executorMode } : {}),
         ...(request.executorModel ? { executorModel: request.executorModel } : {}) };
-      const queuedRequest = buildTaskRequest({ ...request, prompt, resumeLast: false, resumeThreadId: sessionId, forkThreadId: null, jobId: queuedJob.id });
+      const queuedRequest = buildTaskRequest({ ...request, prompt, resumeLast: false, resumeThreadId: sessionId, jobId: queuedJob.id });
       const logFile = createJobLogFile(workspaceRoot, queuedJob.id, queuedJob.title);
       appendLogLine(logFile, `Queued behind ${sourceJobId}.`);
       const queuedRecord = { ...queuedJob, status: "queued", phase: "queued", queuedRound: true, pid: process.pid, logFile, recordId,
@@ -732,7 +731,6 @@ async function executeTaskRun(request) {
   const result = await (request.executor === "acp" ? runAcpTurn : runAppServerTurn)(workspaceRoot, {
     availability: workspaceAvailability,
     resumeThreadId,
-    forkThreadId,
     prompt: request.prompt,
     defaultPrompt: resumeThreadId ? DEFAULT_CONTINUE_PROMPT : "",
     model: request.model,
@@ -742,11 +740,8 @@ async function executeTaskRun(request) {
     workspaceRoots: request.workspaceRoots,
     onProgress: request.onProgress,
     persistThread: true,
-    threadName: resumeThreadId ? null : buildPersistentTaskThreadName(
-      (forkThreadId ? request.label : null) || request.prompt || DEFAULT_CONTINUE_PROMPT
-    ),
+    threadName: resumeThreadId ? null : buildPersistentTaskThreadName(request.prompt || DEFAULT_CONTINUE_PROMPT),
     resumeSessionId: resumeThreadId,
-    forkSessionId: forkThreadId,
     command: request.executorCommand,
     args: request.executorArgs,
     modeId: request.executorMode,
@@ -840,7 +835,7 @@ function buildTaskJob(workspaceRoot, taskMetadata, write, sandbox, network, labe
   }), executor, sandbox, network };
 }
 
-function buildTaskRequest({ cwd, model, effort, prompt, write, sandbox, network, workspaceRoots, resumeLast, resumeThreadId, forkThreadId,
+function buildTaskRequest({ cwd, model, effort, prompt, write, sandbox, network, workspaceRoots, resumeLast, resumeThreadId,
   allowOtherRepo, jobId, label, executor, executorPreset, executorCommand, executorArgs, executorMode, executorModel,
   executorEffort, executorPermissions }) {
   return {
@@ -854,7 +849,6 @@ function buildTaskRequest({ cwd, model, effort, prompt, write, sandbox, network,
     ...(workspaceRoots?.length ? { workspaceRoots } : {}),
     resumeLast,
     resumeThreadId,
-    ...(forkThreadId ? { forkThreadId } : {}),
     allowOtherRepo,
     jobId,
     ...(label ? { label } : {}),
@@ -1042,7 +1036,7 @@ async function handleReview(argv) {
 
 export async function handleTask(argv) {
   const { options, positionals } = parseCommandInput(argv, {
-    valueOptions: ["model", "effort", "cwd", "prompt-file", "thread", "fork-thread", "sandbox", "label", "executor", "executor-preset", "executor-command", "executor-args", "executor-mode", "executor-model", "executor-effort", "executor-permissions"],
+    valueOptions: ["model", "effort", "cwd", "prompt-file", "thread", "sandbox", "label", "executor", "executor-preset", "executor-command", "executor-args", "executor-mode", "executor-model", "executor-effort", "executor-permissions"],
     multiValueOptions: ["workspace-root"],
     booleanOptions: ["json", "write", "network", "resume-last", "resume", "fresh", "background", "allow-other-repo"],
     aliasMap: {
@@ -1056,28 +1050,20 @@ export async function handleTask(argv) {
   const requestedEffort = normalizeReasoningEffort(options.effort);
   const prompt = readTaskPrompt(cwd, options, positionals);
   const resumeThreadId = options.thread == null ? null : String(options.thread).trim();
-  const forkThreadId = options["fork-thread"] == null ? null : String(options["fork-thread"]).trim();
   const resumeLast = Boolean(options["resume-last"] || options.resume);
   const allowOtherRepo = Boolean(options["allow-other-repo"]);
   const fresh = Boolean(options.fresh);
   if (options.thread != null && (!resumeThreadId || resumeThreadId.startsWith("-"))) {
     throw new Error("Provide a thread id with --thread.");
   }
-  if (options["fork-thread"] != null && (!forkThreadId || forkThreadId.startsWith("-"))) {
-    throw new Error("Provide a thread id with --fork-thread.");
-  }
-  if (resumeLast && fresh && !resumeThreadId && !forkThreadId) {
+  if (resumeLast && fresh && !resumeThreadId) {
     throw new Error("Choose either --resume/--resume-last or --fresh.");
   }
-  if ([Boolean(resumeThreadId), Boolean(forkThreadId), resumeLast, fresh].filter(Boolean).length > 1) {
-    throw new Error("Choose only one of --thread, --fork-thread, --resume/--resume-last, or --fresh.");
-  }
-  if (forkThreadId && allowOtherRepo) {
-    throw new Error("--allow-other-repo cannot be used with --fork-thread.");
+  if ([Boolean(resumeThreadId), resumeLast, fresh].filter(Boolean).length > 1) {
+    throw new Error("Choose only one of --thread, --resume/--resume-last, or --fresh.");
   }
 
-  const sourceThreadId = resumeThreadId || forkThreadId;
-  const { executor, preset, previous, sourceJob, inherited } = resolveTaskExecutor(workspaceRoot, sourceThreadId, options);
+  const { executor, preset, previous, inherited } = resolveTaskExecutor(workspaceRoot, resumeThreadId, options);
   if (!["codex", "acp"].includes(executor)) throw new Error("--executor must be codex or acp.");
   let executorCommand = null;
   let executorArgs = [];
@@ -1096,15 +1082,11 @@ export async function handleTask(argv) {
     }
     if (previous && ((options["executor-command"] && options["executor-command"] !== executorCommand) ||
         JSON.stringify(executorArgs) !== JSON.stringify(previous.executorArgs ?? []))) {
-      throw new Error(`Thread ${sourceThreadId} must be ${forkThreadId ? "forked" : "continued"} with its original ACP command and arguments.`);
+      throw new Error(`Thread ${resumeThreadId} must be continued with its original ACP command and arguments.`);
     }
     executorMode = options["executor-mode"] ?? (previous ? inherited?.executorMode ?? previous.executorMode : process.env.CODEX_COMPANION_ACP_MODE) ?? null;
-    executorModel = options["executor-model"] ?? (forkThreadId
-      ? requestedModel ?? (previous ? inherited?.executorModel : process.env.CODEX_COMPANION_ACP_MODEL)
-      : previous ? requestedModel : process.env.CODEX_COMPANION_ACP_MODEL) ?? null;
-    executorEffort = options["executor-effort"] ?? (forkThreadId
-      ? requestedEffort ?? (previous ? inherited?.executorEffort : process.env.CODEX_COMPANION_ACP_EFFORT)
-      : previous ? (preset === "cca" ? inherited?.confirmedExecutorEffort : null) : process.env.CODEX_COMPANION_ACP_EFFORT) ?? null;
+    executorModel = options["executor-model"] ?? (previous ? requestedModel : process.env.CODEX_COMPANION_ACP_MODEL) ?? null;
+    executorEffort = options["executor-effort"] ?? (previous ? (preset === "cca" ? inherited?.confirmedExecutorEffort : null) : process.env.CODEX_COMPANION_ACP_EFFORT) ?? null;
     executorPermissions = options["executor-permissions"] ?? (previous ? inherited?.executorPermissions ?? previous.executorPermissions : process.env.CODEX_COMPANION_ACP_PERMISSIONS) ?? null;
     if (executorPermissions !== null && !["ask", "allow-once"].includes(executorPermissions)) {
       throw new Error("--executor-permissions must be ask or allow-once.");
@@ -1117,32 +1099,25 @@ export async function handleTask(argv) {
     throw new Error("--workspace-root is only supported for Codex tasks.");
   }
 
-  const model = executor === "codex" ? (requestedModel ?? (forkThreadId ? inherited?.model ?? null : null)) : requestedModel;
-  const effort = executor === "codex" ? (requestedEffort ?? (forkThreadId ? inherited?.effort ?? null : null)) : requestedEffort;
-  const sandbox = options.sandbox ?? (options.write ? "workspace-write" : (forkThreadId && previous?.sandbox ? previous.sandbox : "read-only"));
+  const model = requestedModel;
+  const effort = requestedEffort;
+  const sandbox = options.sandbox ?? (options.write ? "workspace-write" : "read-only");
   if (!["read-only", "workspace-write", "danger-full-access"].includes(sandbox)) {
     throw new Error("--sandbox must be read-only, workspace-write, or danger-full-access.");
   }
   const write = sandbox !== "read-only";
-  const network = options.network ? true : Boolean(forkThreadId && !options.sandbox && !options.write && previous?.network);
-  if (forkThreadId) {
-    requireTaskRequest(prompt, false);
-    requireTrackedThreadForWorkspace(workspaceRoot, forkThreadId, executor);
-    ensureThreadIdle(workspaceRoot, forkThreadId, "forking");
-  }
+  const network = Boolean(options.network);
   const taskMetadata = buildTaskRunMetadata({
     prompt,
     resumeLast: Boolean(resumeLast || resumeThreadId),
     executor
   });
 
-  const forkedFrom = forkThreadId ? { threadId: forkThreadId, jobId: sourceJob?.id ?? null } : null;
   const baseJob = buildTaskJob(workspaceRoot, taskMetadata, write, sandbox, network, options.label, executor);
   const job = {
     ...baseJob,
     ...(executorMode ? { executorMode } : {}),
-    ...(executorModel ? { executorModel } : {}),
-    ...(forkedFrom ? { forkedFrom } : {})
+    ...(executorModel ? { executorModel } : {})
   };
   const request = buildTaskRequest({
     cwd,
@@ -1155,7 +1130,6 @@ export async function handleTask(argv) {
     workspaceRoots,
     resumeLast,
     resumeThreadId,
-    forkThreadId,
     allowOtherRepo,
     jobId: job.id,
     label: baseJob.label ?? null,
@@ -1472,7 +1446,7 @@ async function queueIdleTaskMessage(cwd, reference, text) {
   const metadata = buildTaskRunMetadata({ prompt, resumeLast: true, executor });
   const next = buildTaskJob(cwd, metadata, write, sandbox, network, job.label, executor);
   const request = buildTaskRequest({ ...previous, cwd: previous.cwd ?? cwd, executor, write, sandbox, network,
-    prompt, resumeLast: false, resumeThreadId: threadId, forkThreadId: null, jobId: next.id });
+    prompt, resumeLast: false, resumeThreadId: threadId, jobId: next.id });
   const { payload } = await enqueueBackgroundTask(request.cwd, next, request);
   return { jobId: job.id, queued: true, queuedJobId: payload.jobId };
 }

@@ -80,7 +80,7 @@ class FakeAgent {
     if (process.env.ACP_FAKE_INITIALIZE_ERROR) throw new Error("fake initialize failure");
     return { protocolVersion: PROTOCOL_VERSION, agentInfo: { name: this.env.ACP_FAKE_AGENT_NAME ?? (dsh ? "deepseek-harness" : qoderQueueing ? "qoder-cli" : "qodercli"), version: "test" },
       agentCapabilities: { loadSession: !dsh,
-      sessionCapabilities: { resume: true, ...(this.env.ACP_FAKE_FORK === "1" ? { fork: {} } : {}) }, promptCapabilities: { image: true, embeddedContext: true },
+      sessionCapabilities: { resume: true }, promptCapabilities: { image: true, embeddedContext: true },
       ...(qoderQueueing ? { _meta: { qoder: { promptQueueing: true } } } : {}),
       ...(this.env.ACP_FAKE_STEERING_LOCATION === "capabilities" ? { _meta: { steering: { supported: true } } } : {}) },
       ...(this.env.ACP_FAKE_STEERING_LOCATION === "top-level" ? { _meta: { steering: { supported: true } } } : {}), authMethods: [] };
@@ -107,26 +107,6 @@ class FakeAgent {
       effort: reasoningEffortValues()?.[0] ?? null, cancelled: null };
     this.sessions.set(params.sessionId, session);
     return { ...(dsh ? {} : { modes }), configOptions: configOptions(session.model, session.effort) };
-  }
-
-  async unstable_forkSession(params) {
-    record({ method: "session/fork", params });
-    await startupFailure("session/fork", this);
-    const source = this.sessions.get(params.sessionId);
-    if (!source) throw new Error(`unknown session: ${params.sessionId}`);
-    const sessionId = `fake-fork-${crypto.randomUUID()}`;
-    const forked = {
-      cwd: params.cwd,
-      mode: "default",
-      model: modelValues()[0],
-      effort: reasoningEffortValues()?.[0] ?? null,
-      remembered: source.remembered,
-      cancelled: null,
-      cancelCount: 0
-    };
-    this.sessions.set(sessionId, forked);
-    this.persist();
-    return { sessionId, ...(dsh ? {} : { modes }), configOptions: configOptions(forked.model, forked.effort) };
   }
 
   persist() {

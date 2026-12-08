@@ -15,8 +15,6 @@ import type {
   Thread,
   ThreadCompactStartParams,
   ThreadCompactStartResponse,
-  ThreadForkParams,
-  ThreadForkResponse,
   ThreadItem,
   ThreadListParams,
   ThreadListResponse,
@@ -50,7 +48,6 @@ export type {
   Thread,
   ThreadCompactStartParams,
   ThreadCompactStartResponse,
-  ThreadForkParams,
   ThreadItem,
   ThreadListParams,
   ThreadUnsubscribeParams,
@@ -112,7 +109,6 @@ export interface AppServerMethodMap {
   "externalAgentConfig/import": { params: ExternalAgentConfigImportParams; result: ExternalAgentConfigImportResponse };
   "thread/start": { params: ThreadStartParams; result: ThreadStartResponse };
   "thread/resume": { params: ThreadResumeParams; result: ThreadResumeResponse };
-  "thread/fork": { params: ThreadForkParams; result: ThreadForkResponse };
   "thread/unsubscribe": { params: ThreadUnsubscribeParams; result: ThreadUnsubscribeResponse };
   "thread/compact/start": { params: ThreadCompactStartParams; result: ThreadCompactStartResponse };
   "thread/name/set": { params: ThreadSetNameParams; result: ThreadSetNameResponse };

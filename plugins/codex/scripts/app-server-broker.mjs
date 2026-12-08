@@ -375,7 +375,7 @@ export async function main(runtimeOptions = {}) {
           } else activeRequestSocket = socket;
           if (message.method === "turn/start") controls.starting(message.params ?? {});
           const job = jobs.jobForSocket(socket);
-          if (message.method !== "thread/fork" && message.params?.threadId && job) {
+          if (message.params?.threadId && job) {
             await codexEvents.bindSession(message.params.threadId, job);
           }
           try {
@@ -389,12 +389,12 @@ export async function main(runtimeOptions = {}) {
             const responseThreadId = result.thread?.id ?? result.reviewThreadId ??
               (message.method === "turn/start" ? message.params?.threadId : null);
             if (job && jobs.threadRecords && responseThreadId &&
-              ["thread/start", "thread/fork", "turn/start", "review/start"].includes(message.method)) {
+              ["thread/start", "turn/start", "review/start"].includes(message.method)) {
               await jobs.bind(socket, job.workspaceRoot ?? cwd, job.id, responseThreadId, result.turn?.id ?? null);
             }
             if (result.thread?.id && job) await codexEvents.bindSession(result.thread.id, job);
             if (result.reviewThreadId && job) await codexEvents.bindSession(result.reviewThreadId, job);
-            if (message.method === "thread/start" || message.method === "thread/fork") {
+            if (message.method === "thread/start") {
               pendingThreadStarts.delete(result.thread?.id);
             }
             if (isStreaming && !socket.destroyed) {
