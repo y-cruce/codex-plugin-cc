@@ -13,6 +13,7 @@ type Answer = { result: string } | { deny: string }
 // a line break would start a header of its own, so those are refused.
 const HEADERS: [field: string, header: string][] = [
   ['mode', 'MODE'], ['name', 'NAME'], ['cwd', 'CWD'], ['thread', 'THREAD'], ['base', 'BASE'],
+  ['commit', 'COMMIT'],
   ['write', 'WRITE'], ['effort', 'EFFORT'], ['model', 'MODEL'], ['siblings', 'SIBLINGS'], ['sandbox', 'SANDBOX'],
   ['executor', 'EXECUTOR'], ['executor_mode', 'EXECUTOR_MODE'], ['executor_effort', 'EXECUTOR_EFFORT'],
   ['executor_command', 'EXECUTOR_COMMAND'], ['executor_args', 'EXECUTOR_ARGS'], ['executor_permissions', 'EXECUTOR_PERMISSIONS'],
@@ -46,16 +47,16 @@ const TOOLS = [
         mode: { type: 'string', enum: ['investigate', 'implement', 'continue', 'fork', 'review', 'adversarial-review'] },
         name: { type: 'string', description: 'Three to eight words saying what the task does; never a job id or a mode name.' },
         cwd: DISPATCH_CWD,
-        brief: { type: 'string', description: 'The brief body Codex reads (for review modes, the focus text). '
-          + 'The codex-executor skill sets the final-report format; do not repeat it here.' },
+        brief: { type: 'string', description: 'The task brief. For adversarial-review, provide the focus text. For standard review, use a brief placeholder.' },
         thread: { type: 'string', description: 'THREAD: the thread to continue or fork from (required for mode continue and mode fork).' },
         base: { type: 'string', description: 'BASE: the base ref for review modes.' },
+        commit: { type: 'string', description: 'COMMIT: a commit ref for Freehand review modes. Mutually exclusive with base.' },
         write: { type: 'boolean', description: 'WRITE: continue or fork write intent. Default full sandbox already permits writes; ACP permissions are controlled by the agent. State read-only intent in the brief.' },
         effort: { type: 'string', description: 'EFFORT: only when the skill says to escalate.' },
         model: { type: 'string', description: 'MODEL: agy uses $CODEX_COMPANION_ANTIGRAVITY_MODEL if set, otherwise follows ~/.gemini/antigravity-cli/settings.json; set for an explicit override.' },
         siblings: { type: 'string', description: 'SIBLINGS: one line naming the other running tasks.' },
         sandbox: { type: 'string', enum: ['full', 'network', 'default'], description: 'SANDBOX: only when the user asks.' },
-        executor: { type: 'string', enum: ['codex', 'qoder', 'dsh', 'antigravity', 'agy', 'cca', 'freehand', 'acp'], description: 'EXECUTOR: omitted uses $CODEX_DIRECTOR_EXECUTOR, else codex. Use codex explicitly when required. Review stays Codex; continue and fork restore their source thread executor and ACP launch configuration, rejecting a mismatch. agy aliases antigravity and launches the installed CLI with acp; cca runs ~/.local/bin/cc-acp, else claude-agent-acp on PATH; freehand marks cwd trusted via Freehand\'s set_trust then runs freehand acp.' },
+        executor: { type: 'string', enum: ['codex', 'qoder', 'dsh', 'antigravity', 'agy', 'cca', 'freehand', 'acp'], description: 'EXECUTOR: omitted uses $CODEX_DIRECTOR_EXECUTOR, else codex. Reviews default to Codex and accept explicit freehand. Continue and fork restore their source thread executor and ACP launch configuration, rejecting a mismatch. agy aliases antigravity and launches the installed CLI with acp; cca runs ~/.local/bin/cc-acp, else claude-agent-acp on PATH; freehand marks cwd trusted via Freehand\'s set_trust then runs freehand acp.' },
         executor_command: { type: 'string', description: 'EXECUTOR_COMMAND: override the ACP executable.' },
         executor_args: { type: 'array', items: { type: 'string' }, description: 'EXECUTOR_ARGS: arguments for the ACP executable; dsh defaults to --profile acp, freehand defaults to ["acp"] (with model/executor_effort prepended as --model/--effort).' },
         executor_permissions: { type: 'string', enum: ['ask', 'allow-once'], description: 'ACP tool permission policy. dsh/agy/cca default allow-once; agy native questions always wait for the director. ask forwards actual permission requests; it does not undo Qoder bypass mode.' },

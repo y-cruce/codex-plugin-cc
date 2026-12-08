@@ -58,6 +58,10 @@ test("dispatchInput writes the headers dispatch.sh reads, then the brief", () =>
   );
   assert.equal(dispatchInput({ mode: "investigate", name: "n", cwd: "/r", brief: "b\n", write: false, base: "" }), "MODE: investigate\nNAME: n\nCWD: /r\n\nb\n");
   assert.equal(
+    dispatchInput({ mode: "adversarial-review", name: "review inventory", cwd: "/r", commit: "abc123", executor: "freehand", brief: "Check the stock limit.\nTrace the caller." }),
+    "MODE: adversarial-review\nNAME: review inventory\nCWD: /r\nCOMMIT: abc123\nEXECUTOR: freehand\n\nCheck the stock limit.\nTrace the caller.\n",
+  );
+  assert.equal(
     dispatchInput({ mode: "implement", name: "swarm build", cwd: "/r", brief: "Build it.", executor: "agy", swarm: true }),
     "MODE: implement\nNAME: swarm build\nCWD: /r\nEXECUTOR: agy\nSWARM: yes\n\nBuild it.\n",
   );
