@@ -68,6 +68,57 @@ test("unsupported mid-turn steering suggests queue before interrupt", async (t) 
   assert.deepEqual(h.requests.map((request) => request.method), ["executor/status"]);
 });
 
+test("freehand preset steer interrupts with replan prompt while generic ACP and explicit modes stay unchanged", async (t) => {
+  isolateTestEnvironment(t);
+  const cwd = makeTempDir();
+  const requests = [];
+  t.mock.method(ObservationClient, "connect", async () => ({
+    request: async (method, params) => {
+      requests.push({ method, params });
+      if (method === "executor/status") return { capabilities: { midTurnSteer: false } };
+      if (method === "executor/interrupt-turn") return { interrupted: true, threadId: "session-1", turnId: "turn-1", partialChanges: [] };
+      if (method === "executor/queue-turn") return { queued: true, messageId: "m-1", queuedJobId: "job-q" };
+      return {};
+    },
+    close() {}
+  }));
+
+  const saveJob = (id, request) => {
+    const job = { id, jobClass: "task", status: "running", executor: "acp",
+      executorSessionId: "session-1", turnId: "turn-1", workspaceRoot: cwd, request };
+    writeJobFile(cwd, id, job);
+    upsertJob(cwd, job);
+  };
+  saveJob("fh-job", { executorPreset: "freehand", executorCommand: "/scripts/freehand-acp.sh" });
+  saveJob("acp-job", { executorPreset: "acp", executorCommand: "/bin/freehand" });
+
+  // freehand steer -> interrupt + wrapped replan prompt + delivery/note
+  const steered = await sendLiveCommand(cwd, "fh-job", "message", {}, "skip step 2 and report file count");
+  assert.deepEqual(requests.map((r) => r.method), ["executor/status", "executor/interrupt-turn"]);
+  assert.equal(steered.interrupted, true);
+  assert.equal(steered.delivery, "interrupt");
+  assert.match(steered.note, /interrupt.*cancelled/i);
+  const wrapped = requests[1].params.replacementPrompt[0].text;
+  assert.match(wrapped, /中途纠正（上一轮已被打断，正在运行的命令已取消）：skip step 2 and report file count/);
+  assert.match(wrapped, /重新规划剩余步骤/);
+
+  // freehand explicit --interrupt and --queue remain unchanged
+  requests.length = 0;
+  await sendLiveCommand(cwd, "fh-job", "message", { interrupt: true }, "raw interrupt");
+  assert.deepEqual(requests.map((r) => r.method), ["executor/interrupt-turn"]);
+  assert.deepEqual(requests[0].params.replacementPrompt, [{ type: "text", text: "raw interrupt" }]);
+
+  requests.length = 0;
+  await sendLiveCommand(cwd, "fh-job", "message", { queue: true }, "next turn");
+  assert.deepEqual(requests.map((r) => r.method), ["executor/queue-turn"]);
+
+  // generic acp preset (even running freehand binary) keeps refusing steer
+  requests.length = 0;
+  await assert.rejects(sendLiveCommand(cwd, "acp-job", "message", {}, "more context"),
+    /cannot add a message to the active turn/i);
+  assert.deepEqual(requests.map((r) => r.method), ["executor/status"]);
+});
+
 test("pending-question steer refusal lists MCP actions and reuses the status QUESTION format across Codex and ACP", async () => {
   const codexControl = new LiveTurnControl({ cwd: "/repo", respond() {}, exitPromise: new Promise(() => {}) }, () => {});
   codexControl.observe({ method: "turn/started", params: { threadId: "thr-1", turn: { id: "turn-1" } } });

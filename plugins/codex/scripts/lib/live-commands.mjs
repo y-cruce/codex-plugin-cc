@@ -4,6 +4,19 @@ import { buildSingleJobSnapshot } from "./job-control.mjs";
 import { readRoundContext } from "./history-resolver.mjs";
 import { ObservationClient } from "./observation-client.mjs";
 
+const FREEHAND_STEER_NOTE = "Delivered by interrupting the active Freehand turn (any running command was cancelled) and continuing in the same session with a replan instruction.";
+
+function isFreehandPreset(job) {
+  return job?.executor === "acp" && job?.request?.executorPreset === "freehand";
+}
+
+function freehandSteerPrompt(text) {
+  return [{
+    type: "text",
+    text: `中途纠正（上一轮已被打断，正在运行的命令已取消）：${text}\n先结合这条纠正和已完成的工作重新规划剩余步骤，再继续完成原任务。`
+  }];
+}
+
 function executorSessionId(job) {
   return job.executorSessionId ?? job.threadId ?? null;
 }
@@ -96,9 +109,18 @@ export async function sendLiveCommand(cwd, reference, command, options, text) {
     } else {
       const status = await client.request("executor/status", params);
       if (!status.capabilities?.midTurnSteer) {
-        throw new Error("This executor cannot add a message to the active turn. Retry with --queue, or --interrupt to cancel the active turn first.");
+        if (isFreehandPreset(job)) {
+          result = await client.request("executor/interrupt-turn", {
+            ...params,
+            replacementPrompt: freehandSteerPrompt(text.trim())
+          });
+          result = { ...result, delivery: "interrupt", note: FREEHAND_STEER_NOTE };
+        } else {
+          throw new Error("This executor cannot add a message to the active turn. Retry with --queue, or --interrupt to cancel the active turn first.");
+        }
+      } else {
+        result = await client.request("executor/steer", { ...params, prompt });
       }
-      result = await client.request("executor/steer", { ...params, prompt });
     }
     return { jobId: job.id, ...result };
   });
