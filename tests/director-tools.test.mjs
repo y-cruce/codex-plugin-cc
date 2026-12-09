@@ -196,6 +196,16 @@ test("result, status and cancel run the plugin's companion directly", async () =
   ]);
 });
 
+test("status detail cuts long text so a finished job's reply does not fill the context", async () => {
+  const reply = "r".repeat(5000);
+  const h = harness({ stdout: JSON.stringify({ job: { id: "j", rendered: reply, result: { finalContent: [{ type: "text", text: reply }] } } }) });
+  await startDirectorTools(h.$, h.tools);
+  const job = JSON.parse((await h.call("status", { job: "j", cwd: "/repo", detail: true })).result).job;
+  assert.equal(job.id, "j");
+  assert.equal(job.rendered, `${"r".repeat(300)}…[5000 chars]`);
+  assert.equal(job.result.finalContent[0].text, job.rendered);
+});
+
 test("an installed plugin's companion runs with the plugin's data folder, where Bash dispatches keep their jobs", async () => {
   const root = "/home/test/.claude/plugins/cache/openai-codex/codex/1.4.49";
   const data = "/home/test/.claude/plugins/data/codex-openai-codex";

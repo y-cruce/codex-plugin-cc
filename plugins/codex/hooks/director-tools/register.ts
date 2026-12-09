@@ -35,6 +35,23 @@ const STATUS_CWD = {
 }
 const JOB = { type: 'string', description: 'The job id, as dispatch or an event line returned it.' }
 
+// The companion's status JSON holds a finished job's final reply five times
+// over (rendered, rawOutput, finalContent, finalMessages text and content) and
+// the whole brief: 70k characters for one job. `detail: true` is for looking
+// at the job's state, so long text is cut; result reads the output once.
+const DETAIL_TEXT_LIMIT = 300
+
+export function cutLongText(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return value.length > DETAIL_TEXT_LIMIT ? `${value.slice(0, DETAIL_TEXT_LIMIT)}…[${value.length} chars]` : value
+  }
+  if (Array.isArray(value)) return value.map(cutLongText)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cutLongText(item)]))
+  }
+  return value
+}
+
 const TOOLS = [
   {
     name: 'dispatch',
@@ -116,7 +133,8 @@ const TOOLS = [
     description: 'Short text state of the jobs: one line per active job and the last few finished ones, or with `job` '
       + 'that job\'s line, its pending questions (request, ids, full text and options), undelivered notes and its last '
       + 'progress lines. Events already wake you, so call it only to check one job you have a reason to doubt. '
-      + '`detail: true` returns the companion\'s full JSON (config, every thread, live controls): large, for debugging only.',
+      + '`detail: true` returns the companion\'s full JSON (config, every thread, live controls) with every text over '
+      + `${DETAIL_TEXT_LIMIT} characters cut; read a job's output with result. For debugging only.`,
     inputSchema: { type: 'object', properties: { job: JOB, cwd: STATUS_CWD, detail: { type: 'boolean' } } },
   },
   {
@@ -303,8 +321,11 @@ async function serve($: EngineInterface, context: Context, name: string, input: 
         ? await pickCwd($, context, '--job-cwd', job, cwd, 'job')
         : cwd ? { cwd } : { deny: 'cwd is required unless job is provided' }
       if ('deny' in picked) return picked
-      return run($, context, ['node', context.companion, 'status', ...(job ? [job] : []), '--cwd', picked.cwd,
+      const answer = await run($, context, ['node', context.companion, 'status', ...(job ? [job] : []), '--cwd', picked.cwd,
         input.detail === true ? '--json' : '--brief'], picked.cwd, 30_000)
+      if (input.detail !== true || !('result' in answer)) return answer
+      // Output cut at 4 MiB is no longer JSON; hand it back as it came.
+      try { return { result: JSON.stringify(cutLongText(JSON.parse(answer.result)), null, 2) } } catch { return answer }
     }
     case 'tasks':
       return run($, context, ['node', context.companion, 'tasks',
