@@ -2429,6 +2429,39 @@ test("supportsMidTurnSubmit requires Claude Code 2.1.335 or newer", () => {
   }
 });
 
+test("mod-native async push submits a completion queued by both pane reconciliation and the outbox once", async (t) => {
+  isolateTestEnvironment(t);
+  const sessionId = "session-mod-completion";
+  const stateDir = path.join(process.env.CLAUDE_PLUGIN_DATA, "state", "main");
+  const director = directorChannel();
+  const submitted = [];
+  const reserved = [];
+  const pane = await paneHarness(new Map(), undefined, sessionId, {
+    push: true, version: "2.1.340", watch: false, director,
+    submit: async (args) => { submitted.push(args); return {}; },
+    ingressRun: async (args) => {
+      if (args[2] !== "reserve") return ingressRun(args);
+      const payload = JSON.parse(args[3]);
+      reserved.push(payload.items.map((item) => item.eventId));
+      // Use the real outbox directory for the descriptor from the pane's virtual filesystem.
+      payload.items = payload.items.map((item) => item.eventId ? item : { ...item, stateDir });
+      return ingressRun([...args.slice(0, 3), JSON.stringify(payload)]);
+    },
+  });
+
+  const job = { ...pane.files.get(pane.jobPath), label: pane.live.label, status: "completed", result: { rawOutput: "Full completion result" } };
+  const event = directorEvent(job, "job.completed", {}, stateDir);
+  new DirectorPublisher().publish(job, "job.completed", {}, stateDir);
+  pane.files.set(pane.jobPath, job);
+  pane.list([{ ...pane.listing[0], status: "completed", live: false }]);
+  await pane.tick();
+  await waitFor(() => wasDelivered(event) && director.inFlight.size === 0, "completion accepted", 2000);
+  await pane.tick();
+
+  assert.deepEqual(submitted, [{ text: `Codex tasks\n${event.text}`, wait: false }]);
+  assert.deepEqual(reserved, [[undefined, event.eventId]], "both queue entries were consumed by the first flush");
+});
+
 test("mod-native async push drains outbox with full text, blocks channel double-delivery, survives Stop/session switch, and does not block /goal hold release", async (t) => {
   const dir = makeTempDir("mod-push-");
   const dataDir = path.join(dir, "plugin-data");

@@ -1455,6 +1455,9 @@ async function flushPush($: EngineInterface, state: State, epoch: number): Promi
               if (!line.delivery) return [line]
               if (!reserved.has(line)) return []
               const event = remaining.get(items[described.indexOf(line)]!.event.eventId)
+              // Reconciliation and the modPush outbox can resolve to the same event.
+              // Consume its text once while keeping both lines in the batch for cleanup.
+              if (event && state.modPush) remaining.delete(event.eventId)
               // Submit the full event text, not the clipped pane display summary.
               return event ? [{ ...line, text: event.text || line.text }] : []
             })
