@@ -118,9 +118,9 @@ ACP agents can advertise `_meta.steering.supported: true` at the initialize resp
 
 ACP 服务可通过握手顶层或 `agentCapabilities` 下的 `_meta.steering.supported: true` 声明引导扩展。插件调用 `_session/steering` 并要求 `idleBehavior: "promptRequired"`，只有 `injected` 结果才记为已插入（`accepted: true`，模型消费仍未知）；`promptRequired` 表示消息未送入，需要调用方决定后续操作。DSH 社区适配器通过此入口连接运行时的追加输入能力，未声明能力的服务继续使用 queue/interrupt。
 
-[Antigravity CLI setup](plugins/codex/scripts/agy-acp/README.md) uses native concurrent `session/prompt` for steering. The driver waits for the newest prompt before ending the same job and turn. DSH uses [@8kugames/dsh-zed-acp](https://github.com/8kugames/dsh-zed-acp) in its isolated profile; its built-in steering replaces the local DSH adapter patch for new tasks.
+[Antigravity CLI setup](plugins/codex/scripts/agy-acp/README.md) uses native concurrent `session/prompt` for steering. The driver waits for the newest prompt before ending the same job and turn. DSH uses [@8kugames/dsh-zed-acp](https://github.com/8kugames/dsh-zed-acp) in its `acp-fork` profile; its built-in steering replaces the local DSH adapter patch for new tasks.
 
-[Antigravity CLI 接入说明](plugins/codex/scripts/agy-acp/README.md)使用原生并发 `session/prompt` 纠偏；驱动等待最新 prompt 后才结束原 job 和 turn。DSH 使用独立 profile 中的 [@8kugames/dsh-zed-acp](https://github.com/8kugames/dsh-zed-acp)，新任务直接使用其内置 steering。
+[Antigravity CLI 接入说明](plugins/codex/scripts/agy-acp/README.md)使用原生并发 `session/prompt` 纠偏；驱动等待最新 prompt 后才结束原 job 和 turn。DSH 使用 `acp-fork` profile 中的 [@8kugames/dsh-zed-acp](https://github.com/8kugames/dsh-zed-acp)，新任务直接使用其内置 steering。
 
 `status <job-id>` shows pending messages, questions, and interruption state. Messages leave the pending list when their user-message event is observed; this confirms entry into thread history, not model execution. `status --wait` returns early for questions. Answer files contain an answers map such as `{"source":{"answers":["Use the latest plan."]}}`; a second entry such as `"user_note: keep the old entry point"` adds a note to the choice. Codex receives every entry; an ACP text answer receives them joined by newlines, and a permission takes a single option. Answers must match the pending request and question IDs. Questions time out after 10 minutes and interrupt the turn; the plugin does not fabricate an answer or auto-approve permissions. After answering, wait on the same job again and collect `/codex:result <job-id>`.
 
@@ -601,19 +601,27 @@ agy sorts the workspace list shown to its model, so changing the order of additi
 
 ## DeepSeek Harness executor / DSH 执行器
 
-With the updated code-director skill, `mcp__codex__dispatch` accepts `executor: "dsh"`. It launches `$HOME/.local/share/dsh-fork/dsh --profile acp-fork`. This launcher sets `DSH_HOME=$HOME/.local/share/dsh-fork/home` and uses the isolated runtime in `runtime/`: dsh `0.2.2-rc.1`, Cordis `4.1.0`, and `@8kugames/dsh-zed-acp` `0.3.10`. Override the executable with `executor_command` or `CODEX_DIRECTOR_DSH_COMMAND`, and launch arguments with the `executor_args` string array. For direct companion calls:
+With the code-director skill, `mcp__codex__dispatch` accepts `executor: "dsh"`. The executable comes from `executor_command`, `CODEX_DIRECTOR_DSH_COMMAND`, then `dsh` on PATH. Arguments default to `["--profile","acp-fork"]` when that profile is installed under `${DSH_HOME:-$HOME/.dsh}/profiles/acp-fork`, otherwise `["--profile","acp"]`; `executor_args` overrides both. The `acp-fork` profile runs the community plugin [@8kugames/dsh-zed-acp](https://github.com/8kugames/dsh-zed-acp) `0.3.11` inside the global dsh installation (`0.2.2-rc.5`; the plugin needs `>= 0.2.2-rc.2`) and shares `~/.dsh` with the web UI and the stock `acp` profile. Until 2026-11-23 it ran as an isolated runtime under `~/.local/share/dsh-fork`; threads created then keep their recorded launcher.
+
+Install the profile into the global installation:
 
 ```sh
-node plugins/codex/scripts/codex-companion.mjs task --executor acp --executor-command "$HOME/.local/share/dsh-fork/dsh" --executor-args '["--profile","acp-fork"]' --executor-permissions allow-once --json "Inspect the project"
+dsh plugin --profile acp-fork add @8kugames/dsh-zed-acp@0.3.11
 ```
 
-Continue with the returned session id (`mode: "continue"`, `thread: "<session-id>"`); the plugin restores its original executor, command and arguments, including the old launch configuration for existing DSH threads. DSH restores model context through `session/resume`, with local event replay. The community adapter supports `default`/`plan` modes, `session/load` and mid-turn steering. Steering keeps the original prompt open until the turn ends. Its default permission policy selects only an offered `allow_once`; `ask` forwards tool permission requests. No model is forced when omitted. Thoughts and answers sharing a source message id remain separate.
+Then put the provider rows and the default model into `~/.dsh/profiles/acp-fork/cordis.patch.yml` (the `dsh-base` bundle supplies the stock plugins; `dsh-zed-acp` adds the ACP bridge). A `zed-acp` entry with `modelPreferencePath: !!js dshHomePath('zed-acp-reasoning-efforts.json')` keeps the effort preference in `$DSH_HOME`. Credentials come from `~/.dsh/.credentials.yaml`. For direct companion calls:
 
-派单工具支持 `executor: "dsh"`，默认运行 `$HOME/.local/share/dsh-fork/dsh --profile acp-fork`。启动器设置独立的 `DSH_HOME=$HOME/.local/share/dsh-fork/home`，运行时位于同目录的 `runtime/`，固定 dsh `0.2.2-rc.1`、Cordis `4.1.0`、社区插件 `0.3.10`。可用 `executor_command` 或 `CODEX_DIRECTOR_DSH_COMMAND` 指定程序。续接时恢复原始命令和参数，已有 DSH 线程沿用旧启动配置。社区适配器提供 `default`/`plan` 模式、load 和 steering。steering 仍由原 prompt 响应结束回合。默认只应答单次工具许可，`ask` 转交权限请求；省略模型时沿用 DSH 配置。
+```sh
+node plugins/codex/scripts/codex-companion.mjs task --executor acp --executor-command dsh --executor-args '["--profile","acp-fork"]' --executor-permissions allow-once --json "Inspect the project"
+```
 
-Keep the new runtime's credentials and sessions in its own home. Credentials can be copied from the existing installation; its session store must stay separate. To roll back new dispatches, set `executor_command` to the original `dsh` path and `executor_args` to `["--profile","acp"]`. Continue each existing thread with its recorded launcher; sessions in the two homes are separate.
+Continue with the returned session id (`mode: "continue"`, `thread: "<session-id>"`); the plugin restores its original executor, command and arguments. DSH restores model context through `session/resume`, with local event replay. The community adapter supports `default`/`plan` modes, `session/load` and mid-turn steering. Steering keeps the original prompt open until the turn ends. Its default permission policy selects only an offered `allow_once`; `ask` forwards tool permission requests. No model is forced when omitted. To use the stock adapter, set `executor_command` to `dsh` and `executor_args` to `["--profile","acp"]`.
 
-新版凭据和会话保存在独立 home；凭据可从现有安装拷贝，会话存储单独使用。回退新派单时，将程序指定为原 `dsh` 路径，参数设为 `["--profile","acp"]`。已有线程继续使用记录的启动器，两套 home 的会话分别管理。
+派单工具支持 `executor: "dsh"`。程序依次取 `executor_command`、`CODEX_DIRECTOR_DSH_COMMAND`、PATH 上的 `dsh`。`${DSH_HOME:-$HOME/.dsh}/profiles/acp-fork` 存在时参数默认 `["--profile","acp-fork"]`，否则 `["--profile","acp"]`，`executor_args` 可覆盖。`acp-fork` profile 在全局 dsh（`0.2.2-rc.5`，插件要求 `>= 0.2.2-rc.2`）里运行社区插件 [@8kugames/dsh-zed-acp](https://github.com/8kugames/dsh-zed-acp) `0.3.11`，和网页端及原版 `acp` profile 共用 `~/.dsh`。2026-11-23 之前它是 `~/.local/share/dsh-fork` 下的独立运行时，当时建的线程续接时沿用记录的启动器。
+
+安装：先运行上面的 `dsh plugin --profile acp-fork add` 命令，再在 `~/.dsh/profiles/acp-fork/cordis.patch.yml` 写入模型供应商和默认模型（`dsh-base` 已带原版插件，`dsh-zed-acp` 提供 ACP 桥）。`zed-acp` 条目设 `modelPreferencePath: !!js dshHomePath('zed-acp-reasoning-efforts.json')`，推理强度偏好就存在 `$DSH_HOME`。凭据沿用 `~/.dsh/.credentials.yaml`。
+
+续接时恢复原始命令和参数，模型上下文通过 `session/resume` 恢复并回放本地事件。社区适配器提供 `default`/`plan` 模式、load 和 steering，steering 仍由原 prompt 响应结束回合。默认只应答单次工具许可，`ask` 转交权限请求；省略模型时沿用 profile 配置。改用原版适配器时，把 `executor_command` 设为 `dsh`，`executor_args` 设为 `["--profile","acp"]`。
 
 ## Claude Code ACP executor / CCA 执行器
 
