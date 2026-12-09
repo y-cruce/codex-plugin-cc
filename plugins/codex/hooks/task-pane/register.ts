@@ -64,11 +64,13 @@ type State = {
   pendingWrites: Map<string, unknown>
   writing: boolean
   polling: Promise<void> | null
+  pushing: Promise<void> | null
   generation: number
   epoch: number
   forgotten: Set<string>
   answering: boolean
   requestMtime: number
+  hasSurface: boolean
   opened: boolean
   // Placed or asked for by the person; an unasked open can wait undrawn.
   shown: boolean
@@ -106,6 +108,11 @@ type State = {
   // scripts/director-channel.mjs), '' until found.
   channel: string
   channelOn: boolean
+  director?: DirectorChannel
+  // Host Claude Code >= 2.1.335 supports $.prompt.submit({ wait: false }),
+  // letting the mod push both mid-turn and idle without channels or Monitors.
+  midTurnSubmit: boolean
+  modPush: boolean
   // A probe is on its way (the server says so): lines wait for it, and no
   // Monitor is armed in the meantime.
   channelHold: boolean
@@ -434,20 +441,35 @@ async function channelBase($: EngineInterface, state: State): Promise<string | n
   return state.channel
 }
 
-// A confirmed channel receives broker events directly. The pane only reads
-// its readiness marker to stop Monitors; its independent ingress hook confirms
-// the probe and rebinds the session. An expired heartbeat restores fallback.
+// Claude Code 2.1.335 added `wait: false` on $.prompt.submit so a mod can push
+// events into a running turn (entering after in-flight tool calls) as well as
+// wake an idle session, removing the need for channels or Monitor fallbacks.
+export function supportsMidTurnSubmit(version?: string): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '')
+  if (!match) return false
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  const patch = Number(match[3])
+  return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 335)))
+}
+
+// A confirmed channel receives broker events directly. When no channel is
+// confirmed and the host supports $.prompt.submit({ wait: false }), the mod
+// pushes directly from its poll loop without arming Monitor tools; older hosts
+// keep the Monitor fallback. An expired heartbeat restores fallback.
 async function routeEvents($: EngineInterface, state: State, live: Set<string>, now: number, fallbackRoots: Set<string>) {
   const base = await channelBase($, state)
   const confirmation = base && await $.fs.exists(`${base}.confirmed.json`) ? JSON.parse(await $.fs.read(`${base}.confirmed.json`)) as { sessionId?: string; until?: number } : null
   const confirmed = Boolean(confirmation && confirmation.sessionId === state.sessionId && (confirmation.until ?? 0) > now)
-  if (confirmed) {
-    // Unknown/old producers retain polling.
+  const modPush = state.push && state.midTurnSubmit && !confirmed
+  if (confirmed || modPush) {
+    // Confirmed channels retain Monitor polling only for legacy/undeclared
+    // producers; mod-native push covers every root directly.
     let retired = false
     for (const [root, monitor] of state.monitors) {
       // A listing that failed this poll (it can take seconds under load) says
       // nothing about the root; retiring its Monitor rearmed it the next poll.
-      if (fallbackRoots.has(root) || state.unreadable.has(root)) continue
+      if (confirmed && fallbackRoots.has(root) || state.unreadable.has(root)) continue
       state.monitors.delete(root)
       retired = true
       if (monitor.taskId && !monitor.ended) stopMonitor($, state, monitor.taskId)
@@ -455,9 +477,10 @@ async function routeEvents($: EngineInterface, state: State, live: Set<string>, 
     if (retired) await recordMonitors($, state)
   }
   state.channelOn = confirmed
+  state.modPush = modPush
   state.channelHold = !confirmed && Boolean(base) && await probing($, base!, now)
   if (confirmed) await ensureMonitors($, state, fallbackRoots, now)
-  else if (!state.channelHold) await ensureMonitors($, state, live, now)
+  else if (!modPush && !state.channelHold) await ensureMonitors($, state, live, now)
 }
 
 async function probing($: EngineInterface, base: string, now: number) {
@@ -553,9 +576,10 @@ async function setGoal($: EngineInterface, state: State, goal: boolean) {
 
 async function holdGoal($: EngineInterface, state: State, active: boolean, sure: boolean, now: number) {
   if (!await ownsPane($, state)) return
-  if (!state.channelOn || !state.goal || !active) {
+  const asyncPush = state.channelOn || state.modPush
+  if (!asyncPush || !state.goal || !active) {
     // A listing that failed this poll may have hidden a live job.
-    if (sure || !state.channelOn || !state.goal) await releaseHold($, state)
+    if (sure || !asyncPush || !state.goal) await releaseHold($, state)
     return
   }
   const hold = state.hold
@@ -965,6 +989,7 @@ async function bindSession($: EngineInterface, state: State, sessionId: string) 
     state.opened = state.shown = false
   }
   state.leaving = true
+  state.pushing = null
   state.sessionId = sessionId
   state.dismissed = false
   state.requestMtime = 0
@@ -1304,7 +1329,7 @@ async function pollOnce($: EngineInterface, state: State) {
     // keeps its finished jobs for weeks, so a fresh session found four threads
     // from a fortnight ago, opened the pane for them, and drew "nothing
     // dispatched yet" -- the list the body works from had dropped them all.
-    if (visibleThreads(state).length && !state.opened && !state.dismissed) {
+    if (state.hasSurface && visibleThreads(state).length && !state.opened && !state.dismissed) {
       state.opened = true
       const opened = await $.ui.open({ id: PANE, title: 'Codex tasks', closeOnEscape: true, rows: 24, backgroundColor: 'transparent' })
         .catch(error => {
@@ -1324,6 +1349,7 @@ async function pollOnce($: EngineInterface, state: State) {
       // claimed endings, and losing them makes the next round report twice.
       state.ledger = ledger
       await saveLedger($, state)
+      if (state.push && state.modPush && !state.channelHold) void flushPush($, state, epoch)
       return
     }
     for (const line of lines) {
@@ -1342,46 +1368,122 @@ async function pollOnce($: EngineInterface, state: State) {
     })]
     // Held, not cleared: a round that cannot push (a turn is running) used to
     // empty the carry and drop with it every line an earlier refusal had kept.
+    // Under modPush, keep every queued item recoverable until accepted or settled.
     const pending = state.channelOn ? mine.filter(line => line.fallback) : mine
-    state.pending = pending.slice(-12)
-    if (state.push && pending.length && !state.busy && !state.channelHold) {
-      const batch = pending.slice(0, 6)
-      const submit = async (selected: typeof batch) =>
-        !(await $.prompt.submit({ text: `Codex tasks\n${selected.map(line => line.text).join('\n')}` })).drop
+    state.pending = state.modPush ? pending : pending.slice(-12)
+    state.ledger = ledger
+    await saveLedger($, state)
+    if (state.push && (!state.busy || state.modPush)) void flushPush($, state, epoch)
+  } catch (error) {
+    $.ui.log(`Codex tasks: ${error instanceof Error ? error.message : String(error)}`, { to: 'debug' })
+  }
+}
+
+function knownStateDirs(state: State): string[] {
+  const dirs = new Set<string>()
+  for (const file of state.jobFiles.keys()) {
+    const idx = file.lastIndexOf('/jobs/')
+    if (idx > 0) dirs.add(file.slice(0, idx))
+  }
+  return [...dirs]
+}
+
+async function flushPush($: EngineInterface, state: State, epoch: number): Promise<void> {
+  if (state.pushing || !state.push) return state.pushing ?? undefined
+  const stale = () => state.leaving || state.epoch !== epoch
+  const run = (async () => {
+    try {
+      if (stale()) return
+      // Under modPush, also drain the durable session outbox so events not
+      // surfaced by history replay (ACP permission.requested approvals, or
+      // completions left unaccepted when a channel expired) are never missed.
+      if (state.modPush && !state.channelHold && state.sessionId) {
+        const drained = await directorIngress($, 'pending', { sessionId: state.sessionId, stateDirs: knownStateDirs(state) })
+          .catch(() => ({ events: [] })) as { events?: (DirectorEvent & { type?: string })[] }
+        if (stale()) return
+        const queuedIds = new Set(state.pending.map(item => item.delivery?.eventId).filter(Boolean))
+        for (const event of drained.events ?? []) {
+          if (!event?.eventId || state.followed.has(event.jobId) || queuedIds.has(event.eventId)) continue
+          queuedIds.add(event.eventId)
+          state.pending.push({ jobId: event.jobId, cwd: event.cwd ?? state.cwd, text: event.text, type: event.type, delivery: event })
+        }
+      }
+      if (stale() || !state.pending.length) return
+      if (state.busy && !state.modPush) return
+      // A live channel probe only holds events a confirming channel can carry;
+      // legacy/fallback items do not need to wait for .probing.json to expire.
+      const eligible = state.channelHold ? state.pending.filter(line => line.fallback) : state.pending
+      if (!eligible.length) return
+      const batch = eligible.slice(0, 6)
+      const batchSet = new Set(batch)
+      const submit = async (selected: typeof batch) => {
+        const text = `Codex tasks\n${selected.map(line => line.text).join('\n')}`
+        try {
+          return !(await $.prompt.submit(state.modPush ? { text, wait: false } : { text })).drop
+        } catch (error) {
+          $.ui.log(`Codex tasks push: ${error instanceof Error ? error.message : String(error)}`, { to: 'debug' })
+          return false
+        }
+      }
       const described = batch.filter(line => line.delivery)
       let sent = false
       let settled = false
       if (described.length) {
         const { items } = await directorIngress($, 'reserve', { items: described.map(line => line.delivery), route: 'pane' }) as
           { items: { event: DirectorEvent; reserved: boolean; pending: boolean }[] }
+        const reservedEvents = items.filter(item => item?.reserved).map(item => item.event)
+        if (stale()) {
+          if (reservedEvents.length) await directorIngress($, 'release', { events: reservedEvents, route: 'pane' }).catch(() => {})
+          return
+        }
         const reserved = new Set(described.filter((_, i) => items[i]?.reserved))
         settled = items.every(item => !item.pending)
         if (reserved.size) {
-          // Own submits bypass this plugin's prompt hooks; the returned drop is
-          // the host's ingress decision for this submit.
-          const events = await forwardDirectorEvents($, items.filter(item => item.reserved).map(item => item.event))
-          const remaining = new Map(events.map(event => [event.eventId, event]))
-          const selected = batch.flatMap(line => {
-            if (!line.delivery) return [line]
-            if (!reserved.has(line)) return []
-            const event = remaining.get(items[described.indexOf(line)]!.event.eventId)
-            return event ? [{ ...line, text: event.directorAgentId ? event.text : line.text }] : []
-          })
-          sent = !selected.length || await submit(selected)
-          await directorIngress($, sent ? 'accept' : 'release', { events, route: 'pane' })
+          const inFlight = state.director?.inFlight
+          for (const event of reservedEvents) inFlight?.add(event.eventId)
+          let events: DirectorEvent[] = reservedEvents
+          try {
+            // Own submits bypass this plugin's prompt hooks; the returned drop
+            // is the host's ingress decision for this submit.
+            events = await forwardDirectorEvents($, reservedEvents)
+            if (stale()) {
+              if (events.length) await directorIngress($, 'release', { events, route: 'pane' }).catch(() => {})
+              return
+            }
+            const remaining = new Map(events.map(event => [event.eventId, event]))
+            const selected = batch.flatMap(line => {
+              if (!line.delivery) return [line]
+              if (!reserved.has(line)) return []
+              const event = remaining.get(items[described.indexOf(line)]!.event.eventId)
+              // Submit the full event text, not the clipped pane display summary.
+              return event ? [{ ...line, text: event.text || line.text }] : []
+            })
+            sent = !selected.length || await submit(selected)
+            await directorIngress($, sent ? 'accept' : 'release', { events, route: 'pane' }).catch(() => {})
+          } finally {
+            for (const event of reservedEvents) inFlight?.delete(event.eventId)
+          }
         }
-      } else sent = await submit(batch)
+      } else {
+        if (stale()) return
+        sent = await submit(batch)
+      }
       if (stale()) return
       if (sent || settled) {
-        state.pending = pending.slice(6)
+        state.pending = state.pending.filter(item => !batchSet.has(item))
         await acknowledge($, state, batch)
+        if (state.pending.some(item => !state.channelHold || item.fallback) && (!state.busy || state.modPush)) {
+          $.clock.after(0, () => { void flushPush($, state, epoch) })
+        }
       }
+    } catch (error) {
+      $.ui.log(`Codex tasks push: ${error instanceof Error ? error.message : String(error)}`, { to: 'debug' })
     }
-    state.ledger = ledger
-    await saveLedger($, state)
-  } catch (error) {
-    $.ui.log(`Codex tasks: ${error instanceof Error ? error.message : String(error)}`, { to: 'debug' })
-  }
+  })().finally(() => {
+    if (state.pushing === run) state.pushing = null
+  })
+  state.pushing = run
+  return run
 }
 
 // What /codex:tasks and `dispatch.sh pane` share: rebuild the rows from disk,
@@ -1488,8 +1590,15 @@ function bootstrap($: EngineInterface, state: State, push: boolean): Promise<str
     drafts: new Map(), seeds: new Map(), inputRevs: new Map(), inputRows: new Map(), sending: new Map(), notices: new Map(),
   }
   async function initialize() {
-    if (!(await $.session.surfaces()).length) throw Object.assign(new Error('no interactive session surface'), { actionRequired: true })
+    const surfaces = await $.session.surfaces()
+    starting.hasSurface = surfaces.length > 0
     starting.push = push
+    let version: string | undefined
+    try { version = (await $.session.version())?.version } catch {}
+    starting.midTurnSubmit = supportsMidTurnSubmit(version)
+    if (!starting.hasSurface && (!starting.push || !starting.midTurnSubmit)) {
+      throw Object.assign(new Error('no interactive session surface'), { actionRequired: true })
+    }
     starting.cwd = await $.session.cwd()
     const home = await $.env.get('HOME')
     if (!home) throw Object.assign(new Error('HOME is unavailable'), { actionRequired: true })
@@ -1611,11 +1720,11 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     owners: new Map<string, string[]>(), rootIds: new Map<string, Set<string>>(), continued: new Set<string>(), asked: new Set<string>(), forgotten: new Set<string>(), generation: 0,
     answering: false, requestMtime: 0, dismissed: false, epoch: 0,
     views: new Map<string, LiveView>(), ledger: {}, saved: '{}',
-    ticks: 0, tools, since: 0, busy: false, booting: null, polling: null, now: Date.now(), pendingWrites: new Map(), writing: false, opened: false, shown: false, selected: null, ring: undefined, expanded: new Set<string>(),
+    ticks: 0, tools, since: 0, busy: false, booting: null, polling: null, pushing: null, now: Date.now(), pendingWrites: new Map(), writing: false, hasSurface: true, opened: false, shown: false, selected: null, ring: undefined, expanded: new Set<string>(),
     followed, unreadable: new Map<string, number>(), pending: [], toEnd: false, pinned: true, clock: '',
     monitors: new Map<string, Monitor>(), monitorProbeFailures: new Set<string>(),
     retiredMonitors: new Set<string>(), ownedMonitors: new Set<string>(), leaving: false,
-    liveRoots: new Set<string>(), channel: '', channelOn: false, channelHold: false, hold: null, goal: false,
+    liveRoots: new Set<string>(), channel: '', channelOn: false, director, midTurnSubmit: false, modPush: false, channelHold: false, hold: null, goal: false,
     instance: Math.random().toString(36).slice(2), replaced: false, timers: [],
     summaries, activities: activityState(), activitySaved: '{}', listedAt: 0,
     paneFocused: false, paneColumns: 100, paneRows: 12, drafts: new Map(), seeds: new Map(), inputRevs: new Map(), inputRows: new Map(), sending: new Map(), notices: new Map(),
@@ -1684,6 +1793,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
   on('session.end', async ($, e, next) => {
     state.epoch += 1
     state.leaving = true
+    state.pushing = null
     resetRows(state)
     state.pending = []
     stopMonitors($, state)

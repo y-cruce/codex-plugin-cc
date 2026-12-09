@@ -17,7 +17,7 @@ type Submit = Parameters<Hook<'prompt.submit'>>[1]
 // the rest of the chain has not dropped it either, run directorIngress('accept')
 // with `accept`. Data, not a closure: the scan follows $ only into named functions.
 export type Admission = { drop: string } | { event: Submit; accept?: { events: unknown[]; route: string } }
-export type DirectorChannel = { pid: string; bound: string }
+export type DirectorChannel = { pid: string; bound: string; inFlight?: Set<string> }
 
 // Independent of pane bootstrap: /clear and /resume must bind before any job
 // event can be consumed, even when the pane has never opened. Claude Code takes
@@ -25,7 +25,7 @@ export type DirectorChannel = { pid: string; bound: string }
 // session.start, turn.start and prompt.submit hooks call bindDirector and
 // admitDirector first.
 export function directorChannel(): DirectorChannel {
-  return { pid: '', bound: '' }
+  return { pid: '', bound: '', inFlight: new Set<string>() }
 }
 
 // `scripts/director-channel.mjs` exits with this when a confirm did not happen:
@@ -113,7 +113,9 @@ export async function admitDirector($: EngineInterface, director: DirectorChanne
   const { known, pending } = await directorIngress($, 'check', { refs, sessionId }) as { known: number; pending: { ref: string; event: DirectorEvent }[] }
   if (!known) return { drop: 'Codex event is unavailable or belongs to another session' }
   if (!pending.length) return { drop: 'Codex event already accepted or question closed' }
-  const events = await forwardDirectorEvents($, pending.map(item => item.event))
+  const ready = pending.filter(item => !director.inFlight?.has(item.event.eventId))
+  if (!ready.length) return { drop: 'Codex event delivery is in flight' }
+  const events = await forwardDirectorEvents($, ready.map(item => item.event))
   if (!events.length) return { drop: 'Codex event sent to its director agent' }
   const failures = events.filter(event => event.directorAgentId)
   let text = e.text.replace(/ delivery="[^"]*"/, '')

@@ -11,7 +11,7 @@ import { runIngress } from "../plugins/codex/scripts/director-ingress.mjs";
 import { DirectorPublisher, directorEvent, deliveryRoot, wasDelivered, eventPaths } from "../plugins/codex/scripts/lib/director-delivery.mjs";
 import { admitDirector, directorChannel, directorIngress } from "../plugins/codex/hooks/director-channel/register.ts";
 import { streamJobEvents } from "../plugins/codex/scripts/lib/job-events.mjs";
-import { goalCommand, goalFromMessages, pushLine, registerTaskPane, shouldDropMonitorEnd, shouldDropMonitorExpiry } from "../plugins/codex/hooks/task-pane/register.ts";
+import { goalCommand, goalFromMessages, pushLine, registerTaskPane, shouldDropMonitorEnd, shouldDropMonitorExpiry, supportsMidTurnSubmit } from "../plugins/codex/hooks/task-pane/register.ts";
 import { paneBody } from "../plugins/codex/hooks/task-pane/pane.ts";
 import { isOver } from "../plugins/codex/hooks/live-tool-row/view.ts";
 import { askPane, renderPaneReply } from "../plugins/codex/scripts/lib/pane-channel.mjs";
@@ -94,7 +94,8 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
   const pluginRoot = options.pluginRoot ?? "/plugin";
   const engine = {
     plugin: { name: "codex", root: pluginRoot },
-    session: { surfaces: async () => ["terminal"], cwd: async () => "/work", id: async () => { if (options.sessionRead) await options.sessionRead(); return sessionId; }, usage: async () => ({ startedAt }),
+    session: { surfaces: async () => options.surfaces ?? ["terminal"], cwd: async () => "/work", id: async () => { if (options.sessionRead) await options.sessionRead(); return sessionId; }, usage: async () => ({ startedAt }),
+      ...(options.version ? { version: async () => ({ version: options.version }) } : {}),
       messages: async () => options.messages ?? [] },
     env: { get: async (name) => name === "TMPDIR" ? options.tmpdir ?? "/tmp" : "/home/test" },
     clock: { now: async () => { if (options.clockNow) await options.clockNow(); return now; }, sleep: clockSleep, every: (ms, fn) => { timers.set(ms, fn); return { cancel: () => timers.delete(ms) }; }, after: (_ms, fn) => setImmediate(() => { if (!options.unloaded?.()) fn(); }) },
@@ -132,6 +133,7 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
       },
     },
     process: { run: async (args, init) => {
+      if (options.ingressRun && String(args[1] ?? "").endsWith("/director-ingress.mjs")) return options.ingressRun(args);
       const routed = await ingressRun(args);
       if (routed) return routed;
       if (args[1] === `${pluginRoot}/scripts/activity-summary.mjs`) return options.activityRun(init);
@@ -166,7 +168,7 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
       focus: async () => ({}), scroll: async () => {}, resolve: () => Object.fromEntries(["Box", "Text", "Code", "Markdown", "Button", "Input"].map((key) => [key, element(key)])) },
   };
   registerTaskPane((event, matcher, callback) => hooks.set(`${event}:${matcher?.component ?? ""}`, callback ?? matcher), new Set(), undefined, options.push ?? false,
-    options.tools, undefined, undefined, options.activitySummaries ?? false);
+    options.tools, options.director, undefined, options.activitySummaries ?? false);
   // A round writes the ledger only when it changed, so one that changed nothing
   // is done once its queued work has drained.
   const settle = async (previous) => {
@@ -175,7 +177,7 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
       if (writes > previous) return;
     }
   };
-  await hooks.get("session.start:")(engine, { isInteractive: true }, async () => {});
+  await hooks.get("session.start:")(engine, { isInteractive: options.isInteractive ?? true }, async () => {});
   await settle(0);
   return {
     files, jobPath, viewPath, live, stored, listing, opened, logs, debugLogs, toasts, notices, statPaths, refusedReads, observed, acks, timers, writes: () => writes,
@@ -2409,4 +2411,148 @@ test("pane opens with transparent background and paints root Box only when paneB
       assert.equal("backgroundColor" in root.props, expected !== undefined);
     }
   }
+});
+
+test("supportsMidTurnSubmit requires Claude Code 2.1.335 or newer", () => {
+  for (const [version, expected] of [
+    [undefined, false],
+    ["", false],
+    ["2.1.312", false],
+    ["2.1.334", false],
+    ["2.1.335", true],
+    ["2.1.336", true],
+    ["2.1.340-dev.20261209", true],
+    ["2.2.0", true],
+    ["3.0.0", true],
+  ]) {
+    assert.equal(supportsMidTurnSubmit(version), expected, String(version));
+  }
+});
+
+test("mod-native async push drains outbox with full text, blocks channel double-delivery, survives Stop/session switch, and does not block /goal hold release", async (t) => {
+  const dir = makeTempDir("mod-push-");
+  const dataDir = path.join(dir, "plugin-data");
+  const stateDir = path.join(dataDir, "state", "main");
+  const savedPluginData = process.env.CLAUDE_PLUGIN_DATA;
+  process.env.CLAUDE_PLUGIN_DATA = dataDir;
+  t.after(() => {
+    if (savedPluginData === undefined) delete process.env.CLAUDE_PLUGIN_DATA;
+    else process.env.CLAUDE_PLUGIN_DATA = savedPluginData;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Publish an outbox-only ACP approval (not in history replay) with a long detail.
+  const longDetail = `Allow running ${"x".repeat(260)} tail-marker`;
+  const job = { id: "job-a", sessionId: "session-mod", workspaceRoot: "/work", label: "Alpha task", status: "running" };
+  const pub = new DirectorPublisher();
+  const eventId = pub.publish(job, "question.opened", { requestId: "perm-1", questions: [{ id: "q1", question: longDetail }] }, stateDir);
+  const outboxEvent = directorEvent(job, "question.opened", { requestId: "perm-1", questions: [{ id: "q1", question: longDetail }] }, stateDir);
+  assert.equal(outboxEvent.eventId, eventId);
+
+  const director = directorChannel();
+  const toolCalls = [];
+  const submitted = [];
+  let submitGate = null;
+  let reserveGate = null;
+  let reserveStarted = null;
+  let targetReserveId = null;
+  let released = 0;
+  let dropNext = true;
+  // Surface-less Desktop / stream-json host (isInteractive: false, surfaces: []).
+  const pane = await paneHarness(new Map(), { isPlaced: false, reason: "no surface" }, "session-mod", {
+    push: true,
+    version: "2.1.335",
+    ppid: 4242,
+    watch: false,
+    isInteractive: false,
+    surfaces: [],
+    director,
+    ingressRun: async (args) => {
+      if (args[2] === "reserve") {
+        const payload = JSON.parse(args[3]);
+        for (const item of payload.items ?? []) {
+          if (item?.stateDir?.startsWith("/home/test/")) item.stateDir = stateDir;
+        }
+        args = [args[0], args[1], args[2], JSON.stringify(payload)];
+        if (reserveGate && payload.items?.some((item) => item?.eventId === targetReserveId)) {
+          reserveStarted?.resolve();
+          await reserveGate.promise;
+        }
+      }
+      if (args[2] === "release") released++;
+      return ingressRun(args);
+    },
+    toolCall: async (request) => { toolCalls.push(request); return { result: { taskId: `hold-${toolCalls.length}` } }; },
+    submit: async (args) => {
+      submitted.push(args);
+      if (submitGate) await submitGate.promise;
+      if (dropNext) {
+        dropNext = false;
+        return { drop: "the session was stopped and nobody has sent input since" };
+      }
+      return { text: args.text };
+    },
+    replay: async () => '{"type":"end","nextCursor":"0"}',
+  });
+  // First turn.start bootstraps surface-less stream-json session without arming event Monitors.
+  await pane.startTurn();
+  await waitFor(() => submitted.length >= 1, "first submit", 2000);
+  assert.equal(toolCalls.filter((r) => !isHold(r)).length, 0);
+  assert.equal(submitted[0].wait, false);
+  // Full unclipped text (including job ID and tail marker) is submitted, not a clipped display line.
+  assert.match(submitted[0].text, /job=job-a/);
+  assert.match(submitted[0].text, /tail-marker/);
+  // Stop drop left the event un-receipted in the outbox.
+  await waitFor(() => !director.inFlight.has(eventId), "inFlight cleared after Stop drop", 2000);
+  assert.equal(wasDelivered(outboxEvent), false);
+
+  // Hold the retry submit in flight: verify (a) channel ingress cannot double-admit,
+  // and (b) /goal hold release still runs on subsequent poll ticks while submit waits.
+  submitGate = Promise.withResolvers();
+  await pane.goal("watch tests", "Goal set");
+  assert.equal(toolCalls.filter(isHold).length, 1);
+  await pane.tick();
+  await waitFor(() => submitted.length >= 2 && director.inFlight.has(eventId), "second submit in flight", 2000);
+
+  // Concurrent channel admission for the same event must drop while pane submit is in flight.
+  const ref = Buffer.from(JSON.stringify({ eventId, sessionId: "session-mod", stateDir })).toString("base64url");
+  const channelResult = await pane.prompt(
+    { origin: { kind: "channel", server: "plugin:codex:director" }, text: `<channel session="session-mod" delivery="${ref}">dup</channel>` },
+    async (e) => e,
+  );
+  assert.match(channelResult.drop, /in flight/);
+
+  // Job finishes while submit is still waiting: next poll tick still runs and releases /goal hold.
+  pane.list([{ ...pane.listing[0], status: "completed", live: false }]);
+  pane.live.status = "completed";
+  pane.live.endedAt = new Date().toISOString();
+  pane.touch();
+  await pane.tick();
+  await waitFor(() => toolCalls.some((r) => r.tool === "TaskStop"), "TaskStop for /goal hold", 2000);
+  assert.ok(toolCalls.some((r) => r.tool === "TaskStop"), "pending submit must not block /goal hold release");
+
+  // Release submit gate: outboxEvent and the queued job.completed both drain cleanly.
+  const releaseGate = submitGate;
+  submitGate = null;
+  releaseGate.resolve();
+  await waitFor(() => wasDelivered(outboxEvent) && submitted.length >= 3 && director.inFlight.size === 0, "delivery + job.completed drain", 2000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(director.inFlight.size, 0);
+
+  // Stale session switch while reserve is in flight must release without calling prompt.submit.
+  const job2 = { id: "job-b", sessionId: "session-mod", workspaceRoot: "/work", label: "Beta task", status: "running" };
+  const event2 = directorEvent(job2, "director.notified", { notificationId: "n-1", message: "stale check" }, stateDir);
+  pub.publish(job2, "director.notified", { notificationId: "n-1", message: "stale check" }, stateDir);
+  const beforeSwitch = submitted.length;
+  const beforeRelease = released;
+  targetReserveId = event2.eventId;
+  reserveStarted = Promise.withResolvers();
+  reserveGate = Promise.withResolvers();
+  void pane.tick();
+  await within(reserveStarted.promise, 2000, "reserve did not start for outbox event2");
+  await pane.end("clear");
+  reserveGate.resolve();
+  await waitFor(() => released > beforeRelease, "stale reserve release", 2000);
+  assert.equal(submitted.length, beforeSwitch);
+  assert.equal(wasDelivered(event2), false);
 });

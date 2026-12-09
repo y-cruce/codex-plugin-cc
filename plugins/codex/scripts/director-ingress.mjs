@@ -6,19 +6,31 @@
 //   node director-ingress.mjs <command> '<json>'
 //
 // check   { refs, sessionId }       which tagged items are this session's and still pending
+// pending { sessionId }             which outbox items for this session are still pending
 // accept  { events, route }         the ingress let them through: write their receipts
 // reserve { items, route }          the pane is about to submit them (items are events,
 //                                   or { job, type, stateDir } for an ending it reconciled)
 // release { events, route }         the pane's submit was refused
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { commitDirectorEvents, directorEvent, eventFromRef, isDirectorEventPending, releaseDirectorEvents,
-  reserveDirectorEvents } from "./lib/director-delivery.mjs";
+import { commitDirectorEvents, deliveryRoot, directorEvent, eventFromRef, isDirectorEventPending, pendingEvents,
+  recoverConsumedDirectorEvents, releaseDirectorEvents, reserveDirectorEvents } from "./lib/director-delivery.mjs";
 
 export async function runIngress(command, input) {
   if (command === "check") {
     const known = input.refs.map((ref) => ({ ref, event: eventFromRef(ref) })).filter(({ event }) => event?.sessionId === input.sessionId);
     return { known: known.length, pending: known.filter(({ event }) => isDirectorEventPending(event)) };
+  }
+  if (command === "pending") {
+    const roots = new Set([deliveryRoot(), ...(input.stateDirs ?? []).map((dir) => deliveryRoot(dir))]);
+    const byId = new Map();
+    for (const root of roots) {
+      await recoverConsumedDirectorEvents(root, input.sessionId);
+      for (const event of pendingEvents(root, input.sessionId)) {
+        if (isDirectorEventPending(event)) byId.set(event.eventId, event);
+      }
+    }
+    return { events: [...byId.values()] };
   }
   if (command === "accept") {
     await commitDirectorEvents(input.events, input.route);
