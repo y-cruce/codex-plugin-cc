@@ -765,7 +765,7 @@ test("the tasks button follows placement and only a person's close stops automat
 test("reload restores pane placement before its first render", async (t) => {
   for (const [isShown, isPlaced] of [[true, true], [true, false], [false, true]]) {
     await t.test(`shown ${isShown}, placed ${isPlaced}`, async () => {
-      const pane = await paneHarness(new Map(), undefined, "session", {
+      const pane = await paneHarness(new Map([["codex:tasks:session", { "job-a": {} }]]), undefined, "session", {
         panes: [{ id: "codex_tasks", title: "Codex tasks", isShown, isPlaced, isFocused: false }],
       });
       assert.equal(pane.opened.length, 0, "poll does not reopen an existing pane");
@@ -779,6 +779,28 @@ test("reload restores pane placement before its first render", async (t) => {
       }
     });
   }
+});
+
+test("a pane behind another plugin's comes forward for a new task and for the command", async () => {
+  const options = {};
+  const pane = await paneHarness(new Map(), { isPlaced: true }, "session", options);
+  const behind = (value) => { options.panes = [{ id: "codex_tasks", title: "Codex tasks", isShown: !value, isPlaced: true, isFocused: false }]; };
+  const round = async (jobId) => { pane.listing[0].jobId = jobId; await pane.tick(); };
+  assert.equal(pane.opened.length, 1);
+  behind(false);
+  await round("job-b");
+  assert.equal(pane.opened.length, 1, "a pane in view stays as it is");
+  behind(true);
+  await pane.tick();
+  assert.equal(pane.opened.length, 1, "nothing new was dispatched");
+  await round("job-c");
+  assert.equal(pane.opened.length, 2);
+  assert.equal(pane.opened[1].focus, undefined, "the keyboard stays with the prompt");
+  assert.doesNotMatch((await pane.command("")).text, /closed/);
+  assert.equal(pane.opened[2].focus, true);
+  await pane.close();
+  await round("job-d");
+  assert.equal(pane.opened.length, 3, "a person's close still stops automatic opens");
 });
 
 test("reload and resumed sessions discover jobs from the session's first start", async (t) => {

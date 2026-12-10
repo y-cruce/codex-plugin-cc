@@ -1200,6 +1200,7 @@ async function pollOnce($: EngineInterface, state: State) {
       && thread.directorPush !== true).map(entry => entry.cwd))
     await routeEvents($, state, state.liveRoots, now, fallbackRoots)
     if (stale()) return
+    let dispatched = false
     await each(found, async ({ thread, cwd }) => {
       const job = { id: thread.jobId, label: thread.label, status: thread.status }
       const direct = state.channelOn && thread.directorPush === true
@@ -1224,6 +1225,7 @@ async function pollOnce($: EngineInterface, state: State) {
         // Keep the ownership marker defensive even though the root listing
         // above rejects every thread that this session did not dispatch.
         const foreign = thread.sessionIds.length > 0 && !thread.sessionIds.includes(state.sessionId)
+        dispatched ||= first && !foreign && thread.live === true
         ledger[job.id] = { ...ledger[job.id] }
         const receipt = ledger[job.id]!
         if (view && Boolean(view.foreign) !== foreign) state.views.set(thread.id, { ...view, foreign })
@@ -1325,6 +1327,13 @@ async function pollOnce($: EngineInterface, state: State) {
     const sure = [...state.roots].every(root => !state.unreadable.has(root))
     await holdGoal($, state, active, sure, now)
     if (stale()) return
+    // Opening an open pane only retitles it, so a task dispatched while another
+    // plugin's pane was in front changed nothing on screen. Opened anew, the
+    // pane comes forward without taking the keyboard.
+    if (dispatched && state.opened && await isBehind($)) {
+      await $.ui.close({ id: PANE })
+      state.opened = false
+    }
     // What the pane would draw, not every view the scan loaded: a repository
     // keeps its finished jobs for weeks, so a fresh session found four threads
     // from a fortnight ago, opened the pane for them, and drew "nothing
@@ -1377,6 +1386,11 @@ async function pollOnce($: EngineInterface, state: State) {
   } catch (error) {
     $.ui.log(`Codex tasks: ${error instanceof Error ? error.message : String(error)}`, { to: 'debug' })
   }
+}
+
+// `state.shown` says the pane was drawn, not that its tab is the one in front.
+async function isBehind($: EngineInterface): Promise<boolean> {
+  return (await $.ui.panes()).some(pane => pane.id === PANE && pane.isPlaced && !pane.isShown)
 }
 
 function knownStateDirs(state: State): string[] {
@@ -1893,8 +1907,9 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     }
     // The pane opens whether or not anything is running: it is where tasks are
     // watched, and asking for it before dispatching one is a fair thing to do.
-    // Bare, the command is the pane's switch: it closes a pane that is open.
-    if (!wanted && !refresh && state.shown) {
+    // Bare, the command is the pane's switch: it closes a pane in view, and
+    // brings forward one behind another plugin's.
+    if (!wanted && !refresh && state.shown && !await isBehind($)) {
       state.opened = false
       state.shown = false
       state.dismissed = true
