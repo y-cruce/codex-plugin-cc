@@ -635,6 +635,12 @@ Dispatch with `executor: "freehand"` runs Microsoft's Freehand over ACP (`freeha
 
 派单传 `executor: "freehand"` 可通过 ACP 运行 Freehand（`freehand acp`）。默认启动器（`freehand-acp.sh`）按 `CODEX_DIRECTOR_FREEHAND_COMMAND`、`~/.local/bin/freehand`、PATH 顺序查找 `freehand`，先调用 Freehand 自身的 `session.set_trust` 将任务目录标记为信任（新建 worktree 也能正常加载 `AGENTS.md` 与项目技能），再执行 `freehand acp`。新会话的 `model`、`executor_effort`（`none|low|medium|high|xhigh|max`）会转为放在 `acp` 之前的 `--model`、`--effort`，省略时沿用 Freehand 默认配置。由于 `freehand acp` 仅声明 `loadSession` 而无 `session/resume`，`continue` 自动回退到 `session/load` 并在新回合开始前丢弃历史回放。运行中 `steer` 会自动打断当前轮（取消正在执行的命令）并在同一会话带重新规划指令继续。
 
+## Pi executor / Pi 执行器
+
+Dispatch with `executor: "pi"` runs Pi (`@earendil-works/pi-coding-agent`) over ACP via `pi-acp`. Executable lookup checks explicit `executor_command`, `CODEX_DIRECTOR_PI_COMMAND`, then `pi-acp` on PATH (default arguments `[]`, with `PI_SKIP_VERSION_CHECK=1` unless explicitly set). Model selection (`model`) and thinking level (`executor_effort` via `thought_level`) follow Pi's configured defaults when omitted and apply overrides through ACP `configOptions`. `continue` uses `session/load` (dropping replayed history before the new turn) and mid-turn `steer` uses `_session/steering`.
+
+派单传 `executor: "pi"` 可通过 `pi-acp` 以 ACP 方式运行 Pi（`@earendil-works/pi-coding-agent`）。程序依次查找显式 `executor_command`、`CODEX_DIRECTOR_PI_COMMAND`、PATH 上的 `pi-acp`（默认参数 `[]`，默认设置 `PI_SKIP_VERSION_CHECK=1` 跳过版本检查）。`model` 与 `executor_effort`（对应 `thought_level`）省略时沿用 Pi 自身配置，显式传入时通过 ACP `configOptions` 切换。`continue` 通过 `session/load` 恢复并在新回合前丢弃历史回放，运行中 `steer` 原生走 `_session/steering`。
+
 ## ACP director controls
 
 Omitting dispatch's executor uses `CODEX_DIRECTOR_EXECUTOR`, else Codex. Select `executor: "codex"` explicitly when needed. Review ignores this default; continue restores its thread and rejects an executor or launch-configuration mismatch. Without a model override, new agy sessions follow `~/.gemini/antigravity-cli/settings.json`; explicitly chosen models default to high (when offered); continuation preserves the existing effort unless explicitly supplied.

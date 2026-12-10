@@ -8,6 +8,7 @@ export function executorView(job) {
     : /^qoder(?:cli)?(?:\.(?:exe|cmd))?$/i.test(command) ? "Qoder"
     : /^agy(?:_acp_server)?(?:\.(?:par|exe))?$/i.test(command) ? "Antigravity"
     : /^(?:cc-acp|claude-agent-acp)(?:\.(?:mjs|js|exe|cmd))?$/i.test(command) ? "CCA"
-    : /^freehand(?:-acp)?(?:\.(?:sh|mjs|js|exe|cmd))?$/i.test(command) ? "Freehand" : "ACP";
+    : /^freehand(?:-acp)?(?:\.(?:sh|mjs|js|exe|cmd))?$/i.test(command) ? "Freehand"
+    : /^pi-acp(?:\.(?:sh|mjs|js|exe|cmd))?$/i.test(command) ? "Pi" : "ACP";
   return { kind: executor, label: executor === "acp" ? acpLabel : "Codex" };
 }
