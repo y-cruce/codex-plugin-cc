@@ -481,10 +481,12 @@ export class AcpEventAdapter {
 
   async toolUpdate(notification, created) {
     const speaking = this.messages.get(this.currentMessages.get("assistant"));
-    if (created) speaking?.breaks?.push(speaking.content.length);
+    const wasTerminal = TERMINAL_TOOL_STATUSES.has(this.tools.get(String(notification.update.toolCallId))?.status);
     const tool = this.mergeTool(notification.update);
     const identity = { toolCallId: String(tool.toolCallId) };
     const terminal = TERMINAL_TOOL_STATUSES.has(tool.status);
+    // Split interim progress spoken before a background tool finishes from the final reply after it wakes up.
+    if (created || (terminal && !wasTerminal)) speaking?.breaks?.push(speaking.content.length);
     const name = toolName(tool);
     // Swarm wakeups happen inside one ACP turn without message IDs; flush open
     // assistant text before swarm board/management calls so earlier interim

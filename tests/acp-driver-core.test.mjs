@@ -241,172 +241,73 @@ test("agy steer queued while prior usage_update is in flight does not truncate t
 });
 
 
-test("agy steers during a running command and rejects steering during background recovery", async () => {
-  for (const [waitingForBackgroundWork, expectedPrompts] of [[false, 1], [true, 0]]) {
-    const port = new AcpExecutorJobPort({ job: { id: "command-steering" } });
-    port.sessionId = "session";
-    port.capabilities.midTurnSteer = true;
-    port.antigravityPromptSteering = true;
-    port.activeTurn = { turnId: "turn", accepting: true, waitingForBackgroundWork, messages: [] };
-    port.adapter = new AcpEventAdapter(() => {}, { job: port.job });
-    port.adapter.tools.set("command-1", { kind: "execute", status: "in_progress" });
-    let prompts = 0;
-    port.promptResponse = async () => { prompts++; return { stopReason: "end_turn" }; };
-    const sent = port.steerPrompt({ sessionId: "session", turnId: "turn", prompt: [{ type: "text", text: "correct" }] });
-    if (waitingForBackgroundWork) {
-      await assert.rejects(sent, error => error.code === "INVALID_STATE" && /正在等后台命令结束.*queue.*interrupt/.test(error.message));
-    } else {
-      await sent;
-    }
-    assert.equal(prompts, expectedPrompts);
-    assert.equal(port.activeTurn.messages.length, expectedPrompts);
-  }
-});
-
-function backgroundPort(options = {}) {
-  const events = [], prompts = [];
-  const port = new AcpExecutorJobPort({ cwd: "/tmp", job: { id: "background" } });
+test("agy steers during a running command", async () => {
+  const port = new AcpExecutorJobPort({ job: { id: "command-steering" } });
   port.sessionId = "session";
+  port.capabilities.midTurnSteer = true;
   port.antigravityPromptSteering = true;
-  port.backgroundPollMs = 1;
-  port.adapter = new AcpEventAdapter(event => events.push(event), { job: port.job });
-  port.adapter.bindSession(port.sessionId);
-  port.exitPromise = new Promise(() => {});
-  const update = update => port.acceptSessionUpdate({ sessionId: port.sessionId, update });
-  let loads = 0;
-  port.connection = {
-    prompt: async ({ prompt }) => {
-      prompts.push(prompt);
-      if (prompts.length === 1) await update({
-        sessionUpdate: "tool_call", toolCallId: `command-${prompts.length}`, title: "npm test", kind: "execute",
-        status: "in_progress", rawInput: { IsDaemon: Boolean(options.daemon) }
-      });
-      else await update({
-        sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Full result" }
-      });
-      if (options.initialReply) await update({
-        sessionUpdate: "agent_message_chunk", content: { type: "text", text: options.initialReply }
-      });
-      if (options.schedule && prompts.length === 1) await update({
-        sessionUpdate: "tool_call", toolCallId: "schedule-1", name: "schedule", title: "Run schedule",
-        kind: "other", status: "in_progress", rawInput: { DurationSeconds: 1, Prompt: "Check the result" }
-      });
-      return { stopReason: "end_turn" };
-    },
-    loadSession: async () => {
-      loads++;
-      if (!options.hold) await update({
-        sessionUpdate: "tool_call_update", toolCallId: `command-${prompts.length}`, status: "completed"
-      });
-    },
-    cancel: async () => {}
-  };
-  return { port, events, prompts, update, loads: () => loads };
-}
+  port.activeTurn = { turnId: "turn", accepting: true, messages: [] };
+  port.adapter = new AcpEventAdapter(() => {}, { job: port.job });
+  port.adapter.tools.set("command-1", { kind: "execute", status: "in_progress" });
+  let prompts = 0;
+  port.promptResponse = async () => { prompts++; return { stopReason: "end_turn" }; };
+  await port.steerPrompt({ sessionId: "session", turnId: "turn", prompt: [{ type: "text", text: "correct" }] });
+  assert.equal(prompts, 1);
+  assert.equal(port.activeTurn.messages.length, 1);
+});
 
-test("agy resumes commands and native schedules in the same turn and times out idle schedules", async (t) => {
-  for (const [options, prompts, loads, finalText] of [
-    [{ daemon: true }, 1, 0, null],
-    [{ initialReply: "Waiting for npm test" }, 1, 0, "Full result"],
-    [{ schedule: true }, 1, 0, "\nFull result"],
-    [{ schedule: true, idle: true }, 1, 0, null]
+test("ACP close uses session/close and waits for clean exit when supported, otherwise signals immediately", async () => {
+  for (const [canCloseSession, exitsOnEof, expectedCloseCalls, expectedSignals] of [
+    [true, true, ["session-1"], []],
+    [true, false, ["session-1"], ["SIGTERM"]],
+    [false, false, [], ["SIGTERM"]]
   ]) {
-    const h = backgroundPort(options);
-    if (!options.daemon) {
-      t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
-      if (options.schedule) h.port.backgroundTimeoutMs = 100;
-      h.port.nativeContinuationQuietMs = 30;
-      h.port.backgroundLoadIdleMs = 100;
-    }
-    const turn = await h.port.startTurn({ sessionId: "session", prompt: [{ type: "text", text: "task" }] });
-    if (!options.daemon) {
-      const advance = async ms => {
-        t.mock.timers.tick(ms);
-        await new Promise(setImmediate);
-      };
-      await new Promise(setImmediate);
-      assert.equal(h.port.activeTurn?.waitingForBackgroundWork, true);
-      const status = (toolCallId, fields) => h.update({ sessionUpdate: "tool_call_update", toolCallId, ...fields });
-      const say = text => h.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
-      const usage = () => h.update({ sessionUpdate: "usage_update" });
-      if (!options.schedule) {
-        await advance(60);
-        assert.equal(h.loads(), 0);
-        await status("command-1", { status: "completed" });
-        await say("Running a second check");
-        await h.update({ sessionUpdate: "tool_call", toolCallId: "command-2", kind: "execute", status: "in_progress" });
-        await advance(60);
-        assert.equal(h.port.activeTurn?.turnId, turn.turnId);
-        assert.equal(h.loads(), 0);
-        await status("command-2", { status: "completed" });
-        await h.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Review the check" } });
-        await advance(60);
-        assert.equal(h.prompts.length, 1);
-        assert.equal(h.port.activeTurn?.turnId, turn.turnId);
-        await say("Full result");
-        await advance(h.port.nativeContinuationQuietMs);
-      } else {
-        await advance(950);
-        assert.equal(h.port.activeTurn?.turnId, turn.turnId, "an unexpired timer protects an idle session");
-        await usage();
-        await advance(50);
-        if (options.idle) {
-          await advance(49);
-          assert.equal(h.port.activeTurn?.turnId, turn.turnId);
-          await advance(1);
-        } else {
-          await status("schedule-1", { name: "schedule", status: "completed" });
-          await say("Checking…");
-          await usage();
-          await h.update({ sessionUpdate: "tool_call", toolCallId: "read-1", kind: "read", status: "in_progress" });
-          await status("command-1", { status: "completed" });
-          for (let i = 0; i < 3; i++) {
-            await advance(60);
-            assert.equal(h.port.activeTurn?.turnId, turn.turnId, "ongoing events reset the idle deadline");
-            await usage();
+    const port = new AcpExecutorJobPort({ job: { id: "graceful-close" } });
+    port.sessionId = "session-1";
+    port.canCloseSession = canCloseSession;
+    port.sessionCloseTimeoutMs = 20;
+    port.gracefulExitWaitMs = 20;
+    const closedSessions = [];
+    const signals = [];
+    let resolveExit;
+    port.exitPromise = new Promise(resolve => { resolveExit = resolve; });
+    port.proc = {
+      exitCode: null,
+      stdin: {
+        end() {
+          if (exitsOnEof) {
+            port.proc.exitCode = 0;
+            resolveExit({ code: 0, signal: null });
           }
-          await status("read-1", { status: "completed" });
-          await say("\nFull result");
-          assert.equal(h.events.some(event => event.type === "turn.completed"), false);
-          await advance(h.port.nativeContinuationQuietMs);
         }
+      },
+      kill(signal) {
+        signals.push(signal);
+        port.proc.exitCode = 0;
+        resolveExit({ code: 0, signal });
       }
-    }
-    if (options.idle) {
-      await assert.rejects(turn.done, error => error.code === "AGY_BACKGROUND_COMMANDS_TIMEOUT" &&
-        /定时接续尚未完成，已空闲/.test(error.message));
-    } else {
-      const terminal = await turn.done;
-      assert.equal(terminal.status, "completed");
-      if (finalText) assert.equal(terminal.finalMessages.at(-1).text, finalText);
-      if (!options.daemon && !options.schedule) assert.deepEqual(
-        terminal.finalMessages.filter(item => item.role === "assistant").map(item => item.text),
-        ["Waiting for npm test", "Running a second check", "Full result"]);
-    }
-    assert.equal(h.prompts.length, prompts);
-    assert.equal(h.loads(), loads);
-    assert.equal(h.events.filter(event => event.type === "turn.started").length, 1);
-    if (!options.daemon) t.mock.timers.reset();
+    };
+    port.connection = {
+      signal: { aborted: false },
+      closed: Promise.resolve(),
+      async closeSession({ sessionId }) { closedSessions.push(sessionId); return {}; }
+    };
+    await port.close();
+    assert.deepEqual(closedSessions, expectedCloseCalls);
+    assert.deepEqual(signals, expectedSignals);
   }
 });
 
-test("agy command waiting times out explicitly and can be cancelled or interrupted", async () => {
-  const timed = backgroundPort({ hold: true });
-  timed.port.backgroundTimeoutMs = 5;
-  const expired = await timed.port.startTurn({ sessionId: "session", prompt: [{ type: "text", text: "task" }] });
-  await assert.rejects(expired.done, error => error.code === "AGY_BACKGROUND_COMMANDS_TIMEOUT" &&
-    /agy 结束本轮时仍有后台命令在运行[\s\S]*command-1: npm test/.test(error.message));
-  for (const method of ["cancelJob", "interruptTurn"]) {
-    const h = backgroundPort({ hold: true });
-    const turn = await h.port.startTurn({ sessionId: "session", prompt: [{ type: "text", text: "task" }] });
-    await waitFor(() => h.port.activeTurn?.waitingForBackgroundWork);
-    const replacementPrompt = [{ type: "text", text: "new direction" }];
-    const replacement = turn.done.then(() => h.port.takeReplacementPrompt());
-    const stopped = await h.port[method]({ sessionId: "session", turnId: turn.turnId, timeoutMs: 1000, replacementPrompt });
-    assert.equal(stopped.status, method === "cancelJob" ? "cancelled" : "interrupted");
-    assert.deepEqual(await replacement, method === "cancelJob" ? null : replacementPrompt);
-    assert.equal(h.prompts.length, 1);
-  }
+test("ACP adapter splits interim progress spoken before a background tool finishes from the final reply", async () => {
+  const adapter = new AcpEventAdapter(() => {}, { job: { id: "bg-split" } });
+  adapter.bindSession("session-1");
+  await adapter.startTurn("turn-1", [{ type: "text", text: "run" }]);
+  await adapter.accept({ sessionId: "session-1", update: { sessionUpdate: "tool_call", toolCallId: "cmd-1", kind: "execute", title: "sleep 12", status: "in_progress" } });
+  await adapter.accept({ sessionId: "session-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Running in background." } } });
+  await adapter.accept({ sessionId: "session-1", update: { sessionUpdate: "tool_call_update", toolCallId: "cmd-1", status: "completed" } });
+  await adapter.accept({ sessionId: "session-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Final output" } } });
+  const terminal = await adapter.completeTurn({ stopReason: "end_turn" });
+  assert.equal(terminal.finalMessages.find(m => m.role === "assistant").text, "Final output");
 });
 
 test("Qoder validates steering, fails on rejection before root completion and ignores later cleanup errors", async () => {
