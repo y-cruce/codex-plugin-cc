@@ -7,7 +7,7 @@ const PROBE = 'codex-director-channel-probe'
 // A hooks module may import only its own files and 'claude-code', so the
 // delivery record on disk is read and written by a script (see its header).
 export async function directorIngress($: EngineInterface, command: string, input: unknown) {
-  const result = await $.process.run(['node', `${$.plugin.root}/scripts/director-ingress.mjs`, command, JSON.stringify(input)], { timeoutMs: 10000 })
+  const result = await $.process.run(['node', `${$.plugin.root}/scripts/director-ingress.mjs`, command], { stdin: JSON.stringify(input), timeoutMs: 10000 })
   if (result.exitCode !== 0) throw new Error(result.stderr || `director-ingress ${command} failed`)
   return JSON.parse(result.stdout)
 }

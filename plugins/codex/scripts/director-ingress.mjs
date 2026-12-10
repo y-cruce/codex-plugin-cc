@@ -3,7 +3,10 @@
 // a hooks module import only its own files and "claude-code", and the record
 // lives on disk, so the hooks run this through $.process.run:
 //
-//   node director-ingress.mjs <command> '<json>'
+//   node director-ingress.mjs <command> < input.json
+//
+// The input comes on stdin: an event can be larger than one command-line
+// argument may be (128 KiB on Linux).
 //
 // check   { refs, sessionId }       which tagged items are this session's and still pending
 // pending { sessionId }             which outbox items for this session are still pending
@@ -12,6 +15,7 @@
 //                                   or { job, type, stateDir } for an ending it reconciled)
 // release { events, route }         the pane's submit was refused
 import path from "node:path";
+import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { commitDirectorEvents, deliveryRoot, directorEvent, eventFromRef, isDirectorEventPending, pendingEvents,
   recoverConsumedDirectorEvents, releaseDirectorEvents, reserveDirectorEvents } from "./lib/director-delivery.mjs";
@@ -50,8 +54,8 @@ export async function runIngress(command, input) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [command, json] = process.argv.slice(2);
-  runIngress(command, JSON.parse(json ?? "{}"))
+  text(process.stdin)
+    .then((json) => runIngress(process.argv[2], JSON.parse(json || "{}")))
     .then((result) => process.stdout.write(`${JSON.stringify(result)}\n`))
     .catch((error) => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
 }

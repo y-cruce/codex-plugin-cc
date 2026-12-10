@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import readline from "node:readline";
 import os from "node:os";
 import path from "node:path";
@@ -78,7 +78,7 @@ test("ingress routes director agents separately, accepts successful sends and fa
     const sent = [];
     const engine = { plugin: { root: "/plugin" }, session: { id: async () => h.job.sessionId,
       send: async input => { sent.push(input); return delivered ? { isDelivered: true } : { isDelivered: false, reason: "agent was stopped" }; } },
-      process: { run: async args => ({ exitCode: 0, stdout: JSON.stringify(await runIngress(args[2], JSON.parse(args[3]))), stderr: "" }) } };
+      process: { run: async (args, { stdin }) => ({ exitCode: 0, stdout: JSON.stringify(await runIngress(args[2], JSON.parse(stdin))), stderr: "" }) } };
     const input = route === "channel"
       ? { origin: { kind: "channel", server: "plugin:codex:director" }, text: events.map(event => {
         const meta = channelMessage(event).meta;
@@ -188,7 +188,7 @@ test("a long Monitor notification keeps its receipt on one line and ingress rest
   const event = directorEvent(h.job, "director.notified", note, h.stateDir);
   assert.deepEqual(deliveryRefs(written).map(eventFromRef).map(event => event?.eventId), [event.eventId]);
   const engine = { plugin: { root: "/plugin" }, session: { id: async () => h.job.sessionId },
-    process: { run: async args => ({ exitCode: 0, stdout: JSON.stringify(await runIngress(args[2], JSON.parse(args[3]))), stderr: "" }) } };
+    process: { run: async (args, { stdin }) => ({ exitCode: 0, stdout: JSON.stringify(await runIngress(args[2], JSON.parse(stdin))), stderr: "" }) } };
   const notification = { origin: { kind: "task-notification" },
     text: `<task-notification><task-id>monitor</task-id><event>${written}</event></task-notification>` };
   await through({})(engine, notification, async e => {
@@ -237,8 +237,8 @@ test("session rebind fences consumers and replays frames the old-session ingress
   const { directorChannel } = await import("../plugins/codex/hooks/director-channel/register.ts");
   const director = directorChannel();
   let sessionId = h.job.sessionId;
-  const engine = { plugin: { root: "/plugin" }, session: { id: async () => sessionId }, process: { run: async (args) =>
-    ({ exitCode: 0, stdout: JSON.stringify(await runIngress(args[2], JSON.parse(args[3]))), stderr: "" }) } };
+  const engine = { plugin: { root: "/plugin" }, session: { id: async () => sessionId }, process: { run: async (args, { stdin }) =>
+    ({ exitCode: 0, stdout: JSON.stringify(await runIngress(args[2], JSON.parse(stdin))), stderr: "" }) } };
   const frames = [];
   const channel = await h.start(async message => {
     frames.push(message.params);
@@ -483,10 +483,24 @@ test("binding the session `claude -r` starts the fast round over after the slow 
   await waitFor(() => probes.length > 6, "a probe for the resumed session");
 });
 
+test("the delivery script takes an event larger than one command-line argument may be", async (t) => {
+  isolateTestEnvironment(t);
+  // Linux refuses an argument over 128 KiB, and a finished job's record can exceed it.
+  const run = async ([command, ...args], { stdin } = {}) => {
+    const ran = spawnSync(command, args, { input: stdin, encoding: "utf8" });
+    if (ran.error) throw ran.error;
+    return { exitCode: ran.status, stdout: ran.stdout, stderr: ran.stderr };
+  };
+  const root = path.resolve(import.meta.dirname, "../plugins/codex");
+  const text = "完成".repeat(40000);
+  assert.deepEqual(await directorIngress({ plugin: { root }, process: { run } }, "reserve", { items: [null], route: "pane", text }),
+    { items: [{ event: null, reserved: false, pending: false }] });
+});
+
 test("an unconfirmed channel keeps re-probing slowly and stops at confirmation", async (t) => {
   const h = fixture(t);
   const probes = [];
-  const channel = new DirectorChannel({ root: h.root, dir: h.dir, claudePid: 1234, probeMs: 1, slowProbeMs: 20,
+  const channel = new DirectorChannel({ root: h.root, dir: h.dir, claudePid: 1234, probeMs: 1, slowProbeMs: 20, holdMs: 200,
     send: async (message) => { probes.push(message); } });
   await channel.start("session");
   t.after(() => channel.close());
@@ -496,6 +510,7 @@ test("an unconfirmed channel keeps re-probing slowly and stops at confirmation",
   assert.equal(fs.existsSync(channel.files.probing), true, "a probe in flight keeps its hold marker");
   // The startup round no longer runs out: probes continue past it.
   await waitFor(() => probes.length > 8, "re-probing after the startup round");
+  await waitFor(() => !fs.existsSync(channel.files.probing), "slow probes to leave the pane's own push alone");
   assert.equal(channel.confirmed, false);
   await channel.handle({ action: "confirm", sessionId: "session", instance: channel.instance, nonce: channel.nonce });
   assert.equal(channel.confirmed, true);

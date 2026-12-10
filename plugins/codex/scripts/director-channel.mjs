@@ -155,7 +155,10 @@ export class DirectorChannel {
     let probes = 0;
     const probe = () => {
       if (this.closed || this.confirmed) { this.stopProbing(); return; }
-      this.holdProbe();
+      // Only the startup round holds the pane. A host that never takes the
+      // channel (Claude Desktop) is probed for good, and a hold on every slow
+      // probe delayed its pushes by up to 15 seconds in each minute.
+      if (probes < FAST_PROBES) this.holdProbe();
       this.send({ jsonrpc: "2.0", method: "notifications/claude/channel", params: {
         content: `${PROBE} ${this.nonce}: checking that this channel reaches the session. No action needed.`, meta: { event: "probe" },
       } }).catch(() => {});
@@ -166,9 +169,8 @@ export class DirectorChannel {
   }
 
   // The pane reads this marker as "a probe may be in flight: hold the Monitor".
-  // Each probe refreshes it and every refresh expires on its own, so a channel
-  // that cannot confirm still falls back to the Monitor between probes instead
-  // of holding the pane forever.
+  // Each startup probe refreshes it and it expires on its own, so a channel that
+  // cannot confirm falls back instead of holding the pane forever.
   holdProbe() {
     durableJson(this.files.probing, { at: Date.now(), until: Date.now() + this.holdMs, nonce: this.nonce });
     clearTimeout(this.hold);

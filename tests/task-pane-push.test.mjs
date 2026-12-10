@@ -32,8 +32,8 @@ const through = (director) => async ($, e, next) => {
 };
 
 // The hooks run the delivery record's script through $.process.run; here it runs in-process.
-const ingressRun = async (args) => String(args[1] ?? "").endsWith("/director-ingress.mjs")
-  ? { exitCode: 0, stdout: JSON.stringify(await runIngress(args[2], JSON.parse(args[3]))), stderr: "" } : null;
+const ingressRun = async (args, init) => String(args[1] ?? "").endsWith("/director-ingress.mjs")
+  ? { exitCode: 0, stdout: JSON.stringify(await runIngress(args[2], JSON.parse(init.stdin))), stderr: "" } : null;
 
 const view = {
   pendingQuestion: { requestId: "0", text: "是否允许修改测试文件？", openedAt: "", expiresAt: null },
@@ -133,8 +133,8 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
       },
     },
     process: { run: async (args, init) => {
-      if (options.ingressRun && String(args[1] ?? "").endsWith("/director-ingress.mjs")) return options.ingressRun(args);
-      const routed = await ingressRun(args);
+      if (options.ingressRun && String(args[1] ?? "").endsWith("/director-ingress.mjs")) return options.ingressRun(args, init);
+      const routed = await ingressRun(args, init);
       if (routed) return routed;
       if (args[1] === `${pluginRoot}/scripts/activity-summary.mjs`) return options.activityRun(init);
       if (args[3] === "codex-monitor-stop") return options.stopProcess ? options.stopProcess(args) : { exitCode: 0, stdout: "", stderr: "" };
@@ -2443,13 +2443,13 @@ test("mod-native async push delivers a completion queued by both pane reconcilia
         push: true, version: "2.1.340", watch: false, director,
         submit: async (args) => { submitted.push(args); return {}; },
         send: async (args) => { forwarded.push(args); return { isDelivered: true }; },
-        ingressRun: async (args) => {
-          if (args[2] !== "reserve") return ingressRun(args);
-          const payload = JSON.parse(args[3]);
+        ingressRun: async (args, init) => {
+          if (args[2] !== "reserve") return ingressRun(args, init);
+          const payload = JSON.parse(init.stdin);
           reserved.push(payload.items.map((item) => item.eventId));
           // Use the real outbox directory for the descriptor from the pane's virtual filesystem.
           payload.items = payload.items.map((item) => item.eventId ? item : { ...item, stateDir });
-          return ingressRun([...args.slice(0, 3), JSON.stringify(payload)]);
+          return ingressRun(args, { ...init, stdin: JSON.stringify(payload) });
         },
       });
 
@@ -2508,20 +2508,20 @@ test("mod-native async push drains outbox with full text, blocks channel double-
     isInteractive: false,
     surfaces: [],
     director,
-    ingressRun: async (args) => {
+    ingressRun: async (args, init) => {
       if (args[2] === "reserve") {
-        const payload = JSON.parse(args[3]);
+        const payload = JSON.parse(init.stdin);
         for (const item of payload.items ?? []) {
           if (item?.stateDir?.startsWith("/home/test/")) item.stateDir = stateDir;
         }
-        args = [args[0], args[1], args[2], JSON.stringify(payload)];
+        init = { ...init, stdin: JSON.stringify(payload) };
         if (reserveGate && payload.items?.some((item) => item?.eventId === targetReserveId)) {
           reserveStarted?.resolve();
           await reserveGate.promise;
         }
       }
       if (args[2] === "release") released++;
-      return ingressRun(args);
+      return ingressRun(args, init);
     },
     toolCall: async (request) => { toolCalls.push(request); return { result: { taskId: `hold-${toolCalls.length}` } }; },
     submit: async (args) => {
