@@ -43,6 +43,9 @@ function isClaudeCodeAcp(response) {
 
 function nodeWritable(node) {
   return new WritableStream({
+    start(controller) {
+      node.on("error", (error) => controller.error(error));
+    },
     write(chunk) {
       return new Promise((resolve, reject) => {
         node.write(Buffer.from(chunk), (error) => error ? reject(error) : resolve());
@@ -339,6 +342,8 @@ export class AcpExecutorJobPort {
         resolve({ code: null, signal: null });
       });
     });
+    // The process can exit before stderr has been drained.
+    const processClosed = new Promise((resolve) => this.proc.once("close", resolve));
     const stream = ndJsonStream(nodeWritable(this.proc.stdin), nodeReadable(this.proc.stdout));
     this.connection = new ClientSideConnection(() => ({
       requestPermission: (params) => this.requestPermission(params),
@@ -346,7 +351,11 @@ export class AcpExecutorJobPort {
       createElicitation: (params) => this.createElicitation(params)
     }), stream);
     this.initializeResponse = await this.connection.initialize({ protocolVersion: PROTOCOL_VERSION,
-      clientCapabilities: { elicitation: { form: {} }, plan: {} }, clientInfo: { name: "codex-companion", version: "1" } });
+      clientCapabilities: { elicitation: { form: {} }, plan: {} }, clientInfo: { name: "codex-companion", version: "1" } })
+      .catch(async (error) => {
+        if (!this.connection.signal.aborted) throw error;
+        throw await this.decorateTransportError(error, processClosed);
+      });
     this.adapter.streamedToolInput = isClaudeCodeAcp(this.initializeResponse);
     const sessionCaps = this.initializeResponse.agentCapabilities?.sessionCapabilities ?? {};
     const canLoadSession = Boolean(this.initializeResponse.agentCapabilities?.loadSession);
@@ -831,17 +840,19 @@ export class AcpExecutorJobPort {
     return raw.length > limit ? `…${raw.slice(-limit)}` : raw;
   }
 
-  async decorateTransportError(error) {
-    const isTransport = error?.code === "TRANSPORT_CLOSED" || /connection closed|transport|stream/i.test(error?.message ?? "");
+  async decorateTransportError(error, startupClose) {
+    const isTransport = startupClose || error?.code === "TRANSPORT_CLOSED" || /connection closed|transport|stream/i.test(error?.message ?? "");
     if (!isTransport) return error;
-    if (!this.exit && !this.exitError && this.exitPromise) {
+    const processDone = startupClose ?? (!this.exit && !this.exitError ? this.exitPromise : null);
+    if (processDone) {
       let timer;
-      await Promise.race([this.exitPromise, new Promise((resolve) => {
+      await Promise.race([processDone, new Promise((resolve) => {
         timer = setTimeout(resolve, this.transportExitWaitMs);
         timer.unref?.();
       })]);
       clearTimeout(timer);
     }
+    if (startupClose && !this.exit && !this.exitError) return error;
     if (this.exitError) return Object.assign(this.exitError, { code: "TRANSPORT_CLOSED", retryable: true });
     const base = error?.message || "ACP connection closed";
     const exited = this.exitSummary();

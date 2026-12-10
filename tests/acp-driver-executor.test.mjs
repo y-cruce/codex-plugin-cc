@@ -365,6 +365,26 @@ test("ACP startup failures log phase, RPC details and bounded stderr before clea
   }
 });
 
+test("ACP persists the cause when the executor cannot start", async (t) => {
+  for (const { name, command, args, expected } of [
+    { name: "immediate exit", command: "/bin/sh", args: ["-c", "echo 'executor startup error' >&2; exit 1"],
+      expected: /\(exit 1\)[\s\S]*executor startup error/ },
+    { name: "missing command", command: "./missing-acp-executor", args: [], expected: /spawn .*missing-acp-executor ENOENT/ }
+  ]) {
+    await t.test(name, (t) => {
+      isolateTestEnvironment(t);
+      const cwd = fs.realpathSync(makeTempDir());
+      initGitRepo(cwd);
+      const result = run(process.execPath, [SCRIPT, "task", "--cwd", cwd, "--executor", "acp", "--executor-command", command,
+        "--executor-args", JSON.stringify(args), "hello"], { cwd });
+      assert.equal(result.status, 1, result.stderr);
+      const job = listJobs(cwd)[0];
+      assert.equal(job.status, "failed", result.stderr);
+      assert.match(job.errorMessage, expected);
+    });
+  }
+});
+
 test("companion selects the ACP executor without changing the Codex default", (t) => {
   isolateTestEnvironment(t);
   const cwd = fs.realpathSync(makeTempDir());

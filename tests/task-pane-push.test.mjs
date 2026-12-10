@@ -96,7 +96,7 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
     plugin: { name: "codex", root: pluginRoot },
     session: { surfaces: async () => options.surfaces ?? ["terminal"], cwd: async () => "/work", id: async () => { if (options.sessionRead) await options.sessionRead(); return sessionId; }, usage: async () => ({ startedAt }),
       ...(options.version ? { version: async () => ({ version: options.version }) } : {}),
-      messages: async () => options.messages ?? [] },
+      messages: async () => options.messages ?? [], ...(options.send && { send: options.send }) },
     env: { get: async (name) => name === "TMPDIR" ? options.tmpdir ?? "/tmp" : "/home/test" },
     clock: { now: async () => { if (options.clockNow) await options.clockNow(); return now; }, sleep: clockSleep, every: (ms, fn) => { timers.set(ms, fn); return { cancel: () => timers.delete(ms) }; }, after: (_ms, fn) => setImmediate(() => { if (!options.unloaded?.()) fn(); }) },
     store: { get: async (key) => { if (options.storeRead) await options.storeRead(key); return stored.get(key); }, set: async (key, value) => {
@@ -2429,37 +2429,45 @@ test("supportsMidTurnSubmit requires Claude Code 2.1.335 or newer", () => {
   }
 });
 
-test("mod-native async push submits a completion queued by both pane reconciliation and the outbox once", async (t) => {
-  isolateTestEnvironment(t);
-  const sessionId = "session-mod-completion";
-  const stateDir = path.join(process.env.CLAUDE_PLUGIN_DATA, "state", "main");
-  const director = directorChannel();
-  const submitted = [];
-  const reserved = [];
-  const pane = await paneHarness(new Map(), undefined, sessionId, {
-    push: true, version: "2.1.340", watch: false, director,
-    submit: async (args) => { submitted.push(args); return {}; },
-    ingressRun: async (args) => {
-      if (args[2] !== "reserve") return ingressRun(args);
-      const payload = JSON.parse(args[3]);
-      reserved.push(payload.items.map((item) => item.eventId));
-      // Use the real outbox directory for the descriptor from the pane's virtual filesystem.
-      payload.items = payload.items.map((item) => item.eventId ? item : { ...item, stateDir });
-      return ingressRun([...args.slice(0, 3), JSON.stringify(payload)]);
-    },
-  });
+test("mod-native async push delivers a completion queued by both pane reconciliation and the outbox once", async (t) => {
+  for (const [name, directorAgentId] of [["main session", undefined], ["subagent", "agent-completion"]]) {
+    await t.test(name, async (t) => {
+      isolateTestEnvironment(t);
+      const sessionId = "session-mod-completion";
+      const stateDir = path.join(process.env.CLAUDE_PLUGIN_DATA, "state", "main");
+      const director = directorChannel();
+      const submitted = [];
+      const reserved = [];
+      const forwarded = [];
+      const pane = await paneHarness(new Map(), undefined, sessionId, {
+        push: true, version: "2.1.340", watch: false, director,
+        submit: async (args) => { submitted.push(args); return {}; },
+        send: async (args) => { forwarded.push(args); return { isDelivered: true }; },
+        ingressRun: async (args) => {
+          if (args[2] !== "reserve") return ingressRun(args);
+          const payload = JSON.parse(args[3]);
+          reserved.push(payload.items.map((item) => item.eventId));
+          // Use the real outbox directory for the descriptor from the pane's virtual filesystem.
+          payload.items = payload.items.map((item) => item.eventId ? item : { ...item, stateDir });
+          return ingressRun([...args.slice(0, 3), JSON.stringify(payload)]);
+        },
+      });
 
-  const job = { ...pane.files.get(pane.jobPath), label: pane.live.label, status: "completed", result: { rawOutput: "Full completion result" } };
-  const event = directorEvent(job, "job.completed", {}, stateDir);
-  new DirectorPublisher().publish(job, "job.completed", {}, stateDir);
-  pane.files.set(pane.jobPath, job);
-  pane.list([{ ...pane.listing[0], status: "completed", live: false }]);
-  await pane.tick();
-  await waitFor(() => wasDelivered(event) && director.inFlight.size === 0, "completion accepted", 2000);
-  await pane.tick();
+      const job = { ...pane.files.get(pane.jobPath), label: pane.live.label, directorAgentId, status: "completed", result: { rawOutput: "Full completion result" } };
+      const event = directorEvent(job, "job.completed", {}, stateDir);
+      new DirectorPublisher().publish(job, "job.completed", {}, stateDir);
+      pane.files.set(pane.jobPath, job);
+      pane.list([{ ...pane.listing[0], status: "completed", live: false }]);
+      await pane.tick();
+      await waitFor(() => wasDelivered(event) && director.inFlight.size === 0, "completion accepted", 2000);
+      await pane.tick();
 
-  assert.deepEqual(submitted, [{ text: `Codex tasks\n${event.text}`, wait: false }]);
-  assert.deepEqual(reserved, [[undefined, event.eventId]], "both queue entries were consumed by the first flush");
+      assert.deepEqual(submitted, directorAgentId ? [] : [{ text: `Codex tasks\n${event.text}`, wait: false }]);
+      assert.deepEqual(forwarded, directorAgentId ? [{ to: { agentId: directorAgentId },
+        text: `Codex event job=${event.jobId} cwd=${event.cwd} eventId=${event.eventId}\n${event.text}` }] : []);
+      assert.deepEqual(reserved, [[undefined, event.eventId]], "both queue entries were consumed by the first flush");
+    });
+  }
 });
 
 test("mod-native async push drains outbox with full text, blocks channel double-delivery, survives Stop/session switch, and does not block /goal hold release", async (t) => {

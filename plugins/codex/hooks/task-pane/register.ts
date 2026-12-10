@@ -1431,7 +1431,9 @@ async function flushPush($: EngineInterface, state: State, epoch: number): Promi
       if (described.length) {
         const { items } = await directorIngress($, 'reserve', { items: described.map(line => line.delivery), route: 'pane' }) as
           { items: { event: DirectorEvent; reserved: boolean; pending: boolean }[] }
-        const reservedEvents = items.filter(item => item?.reserved).map(item => item.event)
+        // The pane descriptor and outbox entry can reserve the same event.
+        const reservedEvents = [...new Map(items.filter(item => item?.reserved)
+          .map(({ event }) => [event.eventId, event])).values()]
         if (stale()) {
           if (reservedEvents.length) await directorIngress($, 'release', { events: reservedEvents, route: 'pane' }).catch(() => {})
           return
