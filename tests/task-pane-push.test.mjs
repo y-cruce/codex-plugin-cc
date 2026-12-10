@@ -56,6 +56,7 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
   const notices = [];
   const invalidations = [];
   const focusCalls = [];
+  const scrollCalls = [];
   let now = options.now ?? Date.now();
   let startedAt = options.startedAt ?? now;
   const workspaceRoot = options.workspaceRoot ?? "/work";
@@ -167,7 +168,7 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
     ...(options.submit && { prompt: { submit: options.submit } }),
     ui: { panes: async () => options.panes ?? [], open: async (request) => { if (options.open) await options.open(); opened.push(request); return request.focus ? options.focusResult ?? { isPlaced: true } : openResult; }, close: async () => {}, invalidate: (event) => { invalidations.push(event); }, log: (text, options) => (options?.to === "debug" ? debugLogs : logs).push(text), toast: (text) => toasts.push(text),
       notify: async (text) => { notices.push(text); if (options.notify) return options.notify(); return { isSent: true, channel: "terminal_bell" }; },
-      focus: async (request) => { focusCalls.push(request); return {}; }, scroll: async () => {}, resolve: () => Object.fromEntries(["Box", "Text", "Code", "Markdown", "Button", "Input"].map((key) => [key, element(key)])) },
+      focus: async (request) => { focusCalls.push(request); return {}; }, scroll: async (request) => { scrollCalls.push(request); }, resolve: () => Object.fromEntries(["Box", "Text", "Code", "Markdown", "Button", "Input"].map((key) => [key, element(key)])) },
   };
   registerTaskPane((event, matcher, callback) => hooks.set(`${event}:${matcher?.component ?? ""}`, callback ?? matcher), new Set(), undefined, options.push ?? false,
     options.tools, options.director, undefined, options.activitySummaries ?? false);
@@ -182,7 +183,7 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
   await hooks.get("session.start:")(engine, { isInteractive: options.isInteractive ?? true }, async () => {});
   await settle(0);
   return {
-    files, jobPath, viewPath, live, stored, listing, opened, logs, debugLogs, toasts, notices, invalidations, focusCalls, statPaths, refusedReads, observed, acks, timers, writes: () => writes,
+    files, jobPath, viewPath, live, stored, listing, opened, logs, debugLogs, toasts, notices, invalidations, focusCalls, scrollCalls, statPaths, refusedReads, observed, acks, timers, writes: () => writes,
     autocomplete: async (text) => { const token = /\S*$/.exec(text)[0]; return hooks.get("prompt.autocomplete:")(engine,
       { text, token, cursor: text.length, start: text.length - token.length }, async () => ({ suggestions: [] })); },
     removeDir: (path) => { dirs.delete(path); },
@@ -224,6 +225,8 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
     startTurn: async () => hooks.get("turn.start:")(engine, {}, async () => {}),
     turn: async (reason = "answer") => hooks.get("turn.complete:")(engine, { reason }, async () => ({ text: "" })),
     focus: async (element) => hooks.get("ui.focus:")(engine, { requestId: "codex_tasks", element }, async (event) => event),
+    scroll: async (offset, bodyRows, contentRows, kind = "person") => hooks.get("ui.scroll:")(engine,
+      { requestId: "codex_tasks", offset, bodyRows, contentRows, origin: { kind } }, async (event) => event),
     command: async (args) => hooks.get("command.run:")(engine, { command: "codex:tasks", args }, async () => assert.fail("command escaped")),
     clockTick: async () => timers.get(1000)?.(),
     render: async () => JSON.stringify(await hooks.get("ui.render:Pane")(engine,
@@ -2781,4 +2784,111 @@ test("desktop send button and Enter submit share the same send, clear, and error
     assert.equal(findAll(afterFail, (n) => n.type === "Input")[0].value, "restore me");
     assert.match(JSON.stringify(afterFail), /delivery failed/);
   }
+});
+
+test("desktop pane buckets overflowing content, freezes trace while scrolled up, keeps bucket until pinned, and unfreezes on return or send", async () => {
+  const findAll = (tree, pred, out = []) => {
+    if (!tree || typeof tree === "string") return out;
+    if (pred(tree)) out.push(tree);
+    for (const child of Array.isArray(tree.children) ? tree.children : [tree.children]) findAll(child, pred, out);
+    return out;
+  };
+  const pane = await paneHarness(new Map(), { isPlaced: true }, "session", {
+    watch: false,
+    messageRun: async () => ({ exitCode: 0, stdout: "{}", stderr: "" }),
+  });
+  const nowIso = new Date().toISOString();
+  pane.live.lastMessage = { kind: "assistant", text: "initial-msg", at: nowIso };
+  pane.live.tail = [
+    { seq: "1", at: nowIso, type: "command.completed", text: "$ echo hi", exitCode: 0, durationMs: 10 },
+    { seq: "2", at: nowIso, type: "message.completed", text: "assistant: initial-msg", body: "initial-msg", from: "0" },
+  ];
+  pane.touch();
+  await pane.tick();
+  const renderDesktop = () => pane.renderTree({ isFocused: false, scroll: { bodyRows: 28, offset: 0 } }, "desktop");
+
+  // Under one screen: minHeight stays at bodyRows with normal top-aligned trace.
+  const initial = await renderDesktop();
+  assert.equal(initial.minHeight, 28);
+  assert.equal(initial.children[0].justifyContent, undefined);
+
+  // Overflow beyond one screen allocates a bucket (+bodyRows); <= bucket + 1 passes through, > bucket + 1 bumps.
+  const invBefore = pane.invalidations.length;
+  // The first rows reported for a task still measure the tree drawn before it.
+  await pane.scroll(472, 28, 500, "plugin");
+  await pane.scroll(472, 28, 500, "plugin");
+  assert.equal(pane.invalidations.length, invBefore);
+  await pane.scroll(8, 28, 36, "plugin");
+  assert.equal(pane.invalidations.length, invBefore + 1);
+  const r1 = await renderDesktop();
+  assert.equal(r1.minHeight, 64);
+  assert.equal(r1.children[0].justifyContent, "flex-end");
+  assert.equal(r1.children[0].minWidth, undefined);
+
+  const invAfterAlloc = pane.invalidations.length;
+  await pane.scroll(37, 28, 65, "plugin");
+  assert.equal(pane.invalidations.length, invAfterAlloc);
+  await pane.scroll(38, 28, 66, "plugin");
+  assert.equal(pane.invalidations.length, invAfterAlloc + 1);
+  assert.equal((await renderDesktop()).minHeight, 94);
+
+  // Toggling a fold keeps the bucket intact.
+  const foldBtn = findAll(await renderDesktop(), (n) => n.type === "Button" && String(n.key ?? "").startsWith("codex_fold_"))[0];
+  assert.ok(foldBtn);
+  foldBtn.onPress();
+  assert.equal((await renderDesktop()).minHeight, 94);
+
+  // User scrolls up: trace freezes at that moment, folds still toggle, live updates do not pull to end.
+  await pane.scroll(10, 28, 94, "person");
+  pane.live.lastMessage = { kind: "assistant", text: "new-while-scrolled-up", at: nowIso };
+  pane.live.tail = [...pane.live.tail, { seq: "3", at: nowIso, type: "message.completed", text: "assistant: new-while-scrolled-up", body: "new-while-scrolled-up", from: "0" }];
+  pane.touch();
+  await pane.tick();
+  const scrollsBeforeUp = pane.scrollCalls.length;
+  const whileUp = await renderDesktop();
+  const whileUpText = JSON.stringify(whileUp);
+  assert.equal(whileUp.minHeight, 94);
+  assert.match(whileUpText, /initial-msg/);
+  assert.doesNotMatch(whileUpText, /new-while-scrolled-up/);
+  assert.equal(pane.scrollCalls.length, scrollsBeforeUp);
+  // Folding still toggles on the frozen trace without pulling to end.
+  const frozenFold = findAll(whileUp, (n) => n.type === "Button" && String(n.key ?? "").startsWith("codex_fold_"))[0];
+  frozenFold.onPress();
+  assert.doesNotMatch(JSON.stringify(await renderDesktop()), /echo hi/);
+  assert.equal(pane.scrollCalls.length, scrollsBeforeUp);
+
+  // Sending from the pane while scrolled up unfreezes and shows latest content.
+  const sendInput = findAll(whileUp, (n) => n.type === "Input")[0];
+  sendInput.onSubmit("follow-up");
+  for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+  assert.match(JSON.stringify(await renderDesktop()), /new-while-scrolled-up/);
+
+  // Scroll up again and complete the task while unpinned: bucket and frozen trace stay intact, status updates to Completed.
+  await pane.scroll(10, 28, 94, "person");
+  const endedAt = new Date().toISOString();
+  pane.files.set(pane.jobPath, { ...pane.files.get(pane.jobPath), status: "completed", completedAt: endedAt });
+  pane.files.set(pane.viewPath, {
+    ...pane.live,
+    status: "completed",
+    activeRoundId: null,
+    endedAt,
+    lastMessage: { kind: "assistant", text: "final-msg", at: endedAt },
+    tail: [...pane.live.tail, { seq: "4", at: endedAt, type: "message.completed", text: "assistant: final-msg", body: "final-msg", from: "0" }],
+  });
+  pane.listing[0].status = "completed";
+  pane.listing[0].live = false;
+  pane.touch();
+  await pane.tick();
+  const doneWhileUp = await renderDesktop();
+  const doneWhileUpText = JSON.stringify(doneWhileUp);
+  assert.equal(doneWhileUp.minHeight, 94);
+  assert.match(doneWhileUpText, /Completed/);
+  assert.doesNotMatch(doneWhileUpText, /final-msg/);
+
+  // Returning to the bottom unfreezes final output and drops the finished task's bucket.
+  await pane.scroll(65, 28, 94, "person");
+  const doneAtBottom = await renderDesktop();
+  assert.equal(doneAtBottom.minHeight, 28);
+  assert.equal(doneAtBottom.children[0].justifyContent, undefined);
+  assert.match(JSON.stringify(doneAtBottom), /final-msg/);
 });

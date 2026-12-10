@@ -132,6 +132,13 @@ type State = {
   // When the companion last listed this session's threads; 0 lists next poll.
   listedAt: number
   desktop: boolean
+  // Desktop scroll-stability state: bucket keeps total minHeight constant while
+  // streaming; frozen holds the trace/plan snapshot while the user scrolls up.
+  desktopBucket: { task: string; rows: number } | null
+  desktopFrozen: { task: string; view: PaneView } | null
+  // The rows first reported for the shown task. Desktop measures a tree only
+  // once drawn, so until that changes it is the previous task's height.
+  desktopMeasured: { task: string | null; rows: number } | null
   paneFocused: boolean
   paneColumns: number
   paneRows: number
@@ -726,6 +733,11 @@ async function sendPaneMessage($: EngineInterface, state: State, view: LiveView,
   const cwd = viewCwd(state, view)
   const data = viewDataDir(state, view)
   if (clearedOnSubmit) state.drafts.set(recordId, '')
+  if (state.desktop) {
+    state.desktopFrozen = null
+    state.pinned = true
+    state.toEnd = true
+  }
   state.sending.set(recordId, delivery)
   state.notices.delete(recordId)
   $.ui.invalidate('ui.render')
@@ -1752,7 +1764,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     liveRoots: new Set<string>(), channel: '', channelOn: false, director, midTurnSubmit: false, modPush: false, channelHold: false, hold: null, goal: false,
     instance: Math.random().toString(36).slice(2), replaced: false, timers: [],
     summaries, activities: activityState(), activitySaved: '{}', listedAt: 0,
-    desktop: false, paneFocused: false, paneColumns: 100, paneRows: 12, drafts: new Map(), seeds: new Map(), inputRevs: new Map(), inputRows: new Map(), sending: new Map(), notices: new Map(),
+    desktop: false, desktopBucket: null, desktopFrozen: null, desktopMeasured: null, paneFocused: false, paneColumns: 100, paneRows: 12, drafts: new Map(), seeds: new Map(), inputRevs: new Map(), inputRows: new Map(), sending: new Map(), notices: new Map(),
   }
 
   on('session.start', async ($, e, next) => {
@@ -2027,7 +2039,33 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
   // carries both. The pane rides the end until the reader scrolls off it, and
   // takes it up again where they scroll back down to it.
   on('ui.scroll', { requestId: PANE }, ($, e, next) => {
-    if (e.origin.kind === 'person') state.pinned = e.offset >= e.contentRows - e.bodyRows
+    const wasPinned = state.pinned
+    // Desktop rounds the offset but rounds the tree's rows up, so its end can read a row short.
+    if (e.origin.kind === 'person') state.pinned = e.offset + (state.desktop ? 1 : 0) >= e.contentRows - e.bodyRows
+    if (state.desktop) {
+      const threads = visibleThreads(state)
+      const shown = threads.find(view => (view.recordId ?? view.jobId) === state.selected) ?? threads[0]
+      const shownId = shown ? (shown.recordId ?? shown.jobId) : null
+      const active = Boolean(shown && hasActiveRound(shown))
+      if (state.desktopMeasured?.task !== shownId) state.desktopMeasured = { task: shownId, rows: e.contentRows }
+      let redraw = false
+      if (wasPinned && !state.pinned && shown && shownId && active) {
+        state.desktopFrozen = { task: shownId, view: shown }
+      } else if (!wasPinned && state.pinned && (state.desktopFrozen || (state.desktopBucket && !active))) {
+        state.desktopFrozen = null
+        state.toEnd = true
+        redraw = true
+      }
+      if (state.pinned && e.contentRows > e.bodyRows && e.contentRows !== state.desktopMeasured!.rows && shownId && active) {
+        const currentRows = state.desktopBucket?.task === shownId ? state.desktopBucket.rows : 0
+        if (currentRows === 0 || e.contentRows > currentRows + 1) {
+          state.desktopBucket = { task: shownId, rows: e.contentRows + Math.max(e.bodyRows, 20) }
+          state.toEnd = true
+          redraw = true
+        }
+      }
+      if (redraw) $.ui.invalidate('ui.render')
+    }
     return next(e)
   })
   on('ui.render', { component: 'Pane' }, ($, e, next) => {
@@ -2054,6 +2092,11 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
       // nothing. The ring follows the click.
       state.ring = `codex_tab_${recordId}`
       if (!desktop) void $.ui.focus({ requestId: PANE, key: state.ring }).catch(() => {})
+      if (desktop) {
+        state.desktopBucket = null
+        state.desktopFrozen = null
+        state.pinned = true
+      }
       // A thread is switched to in order to see what it is doing now, and its
       // trace is drawn whole, so the window starts at the end of it.
       state.toEnd = true
@@ -2123,8 +2166,31 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
         void sendPaneMessage($, state, shown, 'interrupt', value)
       },
     } : undefined
+    const active = Boolean(shown && hasActiveRound(shown))
+    if (!desktop || !shownId) {
+      state.desktopBucket = null
+      state.desktopFrozen = null
+    } else {
+      if (state.desktopBucket && (state.desktopBucket.task !== shownId || state.desktopBucket.rows <= paneRows || (state.pinned && !active))) {
+        state.desktopBucket = null
+      }
+      if (state.desktopFrozen && (state.desktopFrozen.task !== shownId || state.pinned)) {
+        state.desktopFrozen = null
+      }
+    }
     const tree = desktop
-      ? desktopPaneBody(ui, { threads, now: state.now, rows: paneRows, selected: state.selected, onSelect: select, background, fold, composer })
+      ? desktopPaneBody(ui, {
+          threads,
+          now: state.now,
+          rows: paneRows,
+          minRows: state.desktopBucket?.rows,
+          frozen: state.desktopFrozen?.view,
+          selected: state.selected,
+          onSelect: select,
+          background,
+          fold,
+          composer,
+        })
       : paneBody(ui, threads, paneColumns, paneRows, state.now, state.selected, select, background, fold, composer)
     // The status line is the tree's last row and the engine scrolls the whole
     // tree, so a trace that grows carries the status off the bottom of the

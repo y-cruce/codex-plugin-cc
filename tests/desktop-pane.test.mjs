@@ -240,6 +240,16 @@ test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered ca
   const doneInput = collect(doneTree, (n) => n.type === "Input")[0];
   assert.equal(doneInput.props.rows, 2);
   assert.equal(doneInput.props.placeholder, "Start a new round in this thread…");
+
+  // Bucketed minRows pads root height and bottom-aligns trace; frozen holds trace/plan while status & composer stay live.
+  const bucketed = desktopPaneBody(ui, { threads: [done], now, rows: 28, minRows: 64, frozen: running, selected: "rec-1", onSelect: () => {}, composer });
+  assert.equal(bucketed.props.minHeight, 64);
+  assert.equal(bucketed.children[0].props.justifyContent, "flex-end");
+  assert.equal(bucketed.children[0].props.minWidth, undefined);
+  assert.match(textOf(bucketed.children[0]), /Running regression tests|Plan/);
+  assert.match(textOf(bucketed.children[0].children.at(-1)), /Completed/);
+  assert.equal(collect(bucketed, (n) => n.type === "Input")[0].props.placeholder, "Start a new round in this thread…");
+  assert.equal(tree.children[0].props.justifyContent, undefined);
 });
 
 test("registerTaskPane routes e.surface === 'desktop' to desktopPaneBody with rows=2 and visible bodyRows", () => {
@@ -280,4 +290,13 @@ test("registerTaskPane routes e.surface === 'desktop' to desktopPaneBody with ro
   assert.equal(terminalTree.props.width, 80);
   assert.equal(terminalTree.props.paddingLeft, 1);
   assert.equal(invalidations, 0);
+});
+
+test("desktop messages keep a table whose cell holds a pipe in a code span", () => {
+  const text = "| Max `|y|` | `a\\|b` |\n|---|---|\n| 1 | 2 |\n\n```\n| `x|y` |\n```";
+  const tree = desktopPaneBody(fakeUi(), {
+    threads: [sampleView({ lastMessage: { kind: "assistant", text, at: "2026-12-10T01:01:00Z" }, tail: [{ seq: "6", at: "2026-12-10T01:01:00Z", type: "message.delta", text: `assistant: ${text}`, from: "0" }] })],
+    now: Date.parse("2026-12-10T01:01:30Z"), rows: 24, selected: null, onSelect: () => {},
+  });
+  assert.ok(collect(tree, (n) => n.type === "Markdown").some((n) => n.props.text === text.replace("`|y|`", "`\\|y\\|`")));
 });

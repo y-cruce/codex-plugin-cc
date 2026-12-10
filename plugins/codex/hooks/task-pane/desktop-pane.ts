@@ -44,6 +44,8 @@ export type DesktopPaneModel = {
   threads: DesktopPaneView[]
   now: number
   rows?: number
+  minRows?: number
+  frozen?: DesktopPaneView
   selected: string | null
   onSelect: (recordId: string) => void
   background?: string
@@ -183,6 +185,17 @@ function alignedButton(
   })
 }
 
+// A bare pipe inside a cell's code span counts as a column edge, and a row with
+// the wrong number of columns turns the whole table into plain text.
+function escapeTablePipes(text: string): string {
+  let fenced = false
+  return text.split('\n').map(line => {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced
+    if (fenced || !/^\s*\|/.test(line)) return line
+    return line.replace(/`[^`]+`/g, code => code.replace(/(?<!\\)\|/g, '\\|'))
+  }).join('\n')
+}
+
 function card(
   ui: DesktopPaneUI,
   fold: DesktopFold | undefined,
@@ -208,7 +221,7 @@ function card(
     gap: 'xs',
     children: [
       Text({ size: 'caption', color: options.sourceColor, dimColor: !options.sourceColor, children: source }),
-      Markdown({ text: shown }),
+      Markdown({ text: escapeTablePipes(shown) }),
       ...(options.footer ? [Text({ size: 'caption', dimColor: true, tabular: true, children: options.footer })] : []),
       ...(truncated && fold
         ? [alignedButton(ui, `codex_fold_msg_${foldKey}`, toggleLabel, () => fold.toggle(`msg_${foldKey}`), Text({ size: 'footnote', dimColor: true, children: toggleLabel }))]
@@ -247,8 +260,9 @@ function planBlock(ui: DesktopPaneUI, data: LiveView) {
   })]
 }
 
-function statusRow(ui: DesktopPaneUI, data: LiveView, now: number) {
-  if (isOver(data)) return []
+function statusRow(ui: DesktopPaneUI, data: LiveView, now: number, keepWhenOver = false) {
+  const over = isOver(data)
+  if (over && !keepWhenOver) return []
   const { Text } = ui
   const current = latestRound(data)
   const usage = current?.usage ?? data.usage
@@ -258,18 +272,22 @@ function statusRow(ui: DesktopPaneUI, data: LiveView, now: number) {
   const context = contextUsed == null
     ? ''
     : `${tokens(contextUsed)}${contextSize != null && contextSize > 0 ? `/${contextWindow(contextSize)} (${Math.round(contextUsed / contextSize * 100)}%)` : ''}`
-  const compacting = isCompacting(data)
-  const thinking = !compacting && Boolean(data.thinkingSince)
+  const compacting = !over && isCompacting(data)
+  const thinking = !over && !compacting && Boolean(data.thinkingSince)
   const stalled = data.status === 'running' && data.tail.length && !thinking && !compacting ? now - Date.parse(data.tail.at(-1)!.at) : 0
-  const action = compacting
-    ? 'Compacting context'
-    : thinking
-      ? 'Thinking'
-      : data.status === 'waiting-for-answer'
-        ? 'Waiting for answer'
-        : data.activitySummary || 'Working'
+  const word = statusWord(data.status)
+  const action = over
+    ? word[0]!.toUpperCase() + word.slice(1)
+    : compacting
+      ? 'Compacting context'
+      : thinking
+        ? 'Thinking'
+        : data.status === 'waiting-for-answer'
+          ? 'Waiting for answer'
+          : data.activitySummary || 'Working'
+  const endMs = over ? Date.parse(current?.endedAt ?? data.endedAt ?? '') : now
   const metrics = [
-    elapsed(startedAt, now),
+    elapsed(startedAt, Number.isFinite(endMs) ? endMs : now),
     counted ? `↓${tokens(usage.outputTokens)}` : '',
     context,
     stalled > 120000 ? `no progress ${Math.floor(stalled / 60000)}m` : '',
@@ -464,7 +482,7 @@ function traceNodes(ui: DesktopPaneUI, data: LiveView, now: number, fold?: Deskt
       : event.body != null ? event.body : event.text.replace(/^(assistant|reasoning|notify_director):\s*/, '')
 
     if (type.startsWith('message')) {
-      nodes.push(Markdown({ text: clean(text) }))
+      nodes.push(Markdown({ text: escapeTablePipes(clean(text)) }))
       return
     }
 
@@ -612,25 +630,36 @@ export function desktopPaneBody(ui: DesktopPaneUI, model: DesktopPaneModel) {
 
   const focused = model.threads.find(data => (data.recordId ?? data.jobId) === model.selected) ?? model.threads[0]!
   const focusedId = focused.recordId ?? focused.jobId
+  const bodySource = model.frozen ?? focused
   const trimmed: LiveView = {
-    ...focused,
+    ...bodySource,
     activeCommands: [],
-    lastMessage: focused.lastMessage ? { ...focused.lastMessage, text: shorten(focused.lastMessage.text, 40000) } : null,
-    tail: focused.tail.map(event => ({ ...event, text: shorten(event.text, 40000) })),
+    lastMessage: bodySource.lastMessage ? { ...bodySource.lastMessage, text: shorten(bodySource.lastMessage.text, 40000) } : null,
+    tail: bodySource.tail.map(event => ({ ...event, text: shorten(event.text, 40000) })),
   }
 
   const active = hasActiveRound(focused)
   const trace = traceNodes(ui, trimmed, model.now, model.fold)
   const plan = planBlock(ui, trimmed)
-  const status = statusRow(ui, trimmed, model.now)
+  const status = statusRow(ui, focused, model.now, Boolean(model.frozen))
   const list = taskList(ui, model.threads, focusedId, model.onSelect)
   const composerBlock = model.composer ? desktopComposer(ui, model.composer, active) : []
 
+  const visibleRows = model.rows ?? 0
+  const padded = Boolean(model.minRows && model.minRows > visibleRows)
+
   return Box({
     ...frameProps,
+    ...(padded ? { minHeight: model.minRows } : {}),
     gap: 'lg',
     children: [
-      Box({ flexDirection: 'column', flexGrow: 1, gap: 'md', children: [...trace, ...plan, ...status] }),
+      Box({
+        flexDirection: 'column',
+        flexGrow: 1,
+        ...(padded ? { justifyContent: 'flex-end' as const } : {}),
+        gap: 'md',
+        children: [...trace, ...plan, ...status],
+      }),
       Box({ flexDirection: 'column', flexShrink: 0, gap: 'md', children: [list, ...composerBlock] }),
     ],
   })
