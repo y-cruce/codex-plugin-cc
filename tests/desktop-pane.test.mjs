@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { desktopPaneBody } from "../plugins/codex/hooks/task-pane/desktop-pane.ts";
+import { desktopPaneBody, formatAnswer, formatQuestion } from "../plugins/codex/hooks/task-pane/desktop-pane.ts";
 import { registerTaskPane } from "../plugins/codex/hooks/task-pane/register.ts";
 import { PANE_USER_PREFIX } from "../plugins/codex/hooks/live-tool-row/view.ts";
 
@@ -52,17 +52,16 @@ function sampleView(overrides = {}) {
     latestRoundId: "job-1",
     executor: { kind: "acp", label: "Freehand" },
     activeCommands: [],
-    lastMessage: { kind: "assistant", text: "Updated `register.ts`.\n\n| File | Status |\n| --- | --- |\n| register.ts | fixed |", at: "2026-12-10T01:01:00Z" },
+    lastMessage: { kind: "assistant", text: "Updated `register.ts`.", at: "2026-12-10T01:01:00Z" },
     thinkingSince: null,
     compactingSince: null,
-    files: [],
+    files: [{ path: "/tmp/scratch/greet.mjs", kind: "add", additions: null, deletions: null }],
     usage: { inputTokens: 1200, outputTokens: 340, cachedInputTokens: 0, complete: false, contextUsed: 48000, contextSize: 200000 },
     pendingQuestion: null,
     plan: {
       entries: [
         { content: "Reproduce duplicate push", status: "completed" },
         { content: "Fix dedupe and add test", status: "in_progress" },
-        { content: "Verify full suite", status: "pending" },
       ],
       markdown: null,
     },
@@ -88,23 +87,36 @@ function sampleView(overrides = {}) {
       { seq: "2", at: "2026-12-10T01:00:10Z", type: "fileChange.completed", text: "edit", files: [{ path: "plugins/codex/hooks/task-pane/register.ts", kind: "update", additions: 14, deletions: 3 }] },
       { seq: "3", at: "2026-12-10T01:00:20Z", type: "command.completed", text: "$ git diff --stat", exitCode: 0, durationMs: 200 },
       { seq: "4", at: "2026-12-10T01:00:30Z", type: "command.completed", text: "$ npm test -- tests/task-pane-push.test.mjs", exitCode: 1, durationMs: 1800 },
-      { seq: "5", at: "2026-12-10T01:00:40Z", type: "control.message.updated", text: "director → steer: Also cover release timeout" },
-      { seq: "6", at: "2026-12-10T01:01:00Z", type: "message.completed", text: "assistant: Updated `register.ts`.", from: "0" },
+      { seq: "5", at: "2026-12-10T01:00:40Z", type: "control.message.updated", text: "director → steer: Run `node greet.mjs 小明` too" },
+      { seq: "6", at: "2026-12-10T01:01:00Z", type: "message.delta", text: "assistant: Updated `register.ts`.", from: "0" },
     ],
     ...overrides,
   };
 }
 
-test("desktopPaneBody renders empty, running, completed states with compact native structure", () => {
+test("formatQuestion and formatAnswer clean protocol metadata, _other duplicates, and notes", () => {
+  const rawQ = "Question request=question:abc ids=q1,q1_other: [q1] Should greet.mjs use Chinese or English? Options: (Recommended) Chinese — default; English — fallback. | [q1_other] Optional free-form answer to: Should greet.mjs use Chinese or English?";
+  const formattedQ = formatQuestion(rawQ);
+  assert.doesNotMatch(formattedQ, /request=|ids=|\[q1\]|q1_other|Optional free-form/);
+  assert.match(formattedQ, /^Should greet\.mjs use Chinese or English\?/);
+  assert.match(formattedQ, /- \(Recommended\) Chinese — default\n- English — fallback/);
+
+  const rawA = "q1: 中文\nq1_other: 中文。 user_note: 按原计划写，内容自定，一行就够。";
+  assert.equal(formatAnswer(rawA), "中文\n\n按原计划写，内容自定，一行就够。");
+
+  const multiA = "q1: A\nq1_other: A, keep old path\nq2: B\nuser_note: check tests";
+  assert.equal(formatAnswer(multiA), "- A\n- B\n\nkeep old path\n\ncheck tests");
+});
+
+test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered cards, status at trace end, and textarea composer", () => {
   const ui = fakeUi();
   const now = Date.parse("2026-12-10T01:01:30Z");
 
-  // Empty state: single line, no card border/background.
-  const empty = desktopPaneBody(ui, { threads: [], now, selected: null, onSelect: () => {} });
+  // Empty state: single line, honors minHeight rows.
+  const empty = desktopPaneBody(ui, { threads: [], now, rows: 24, selected: null, onSelect: () => {} });
   assert.equal(textOf(empty), "No tasks dispatched from this session yet.");
-  assert.equal(collect(empty, (n) => n.props.borderStyle).length, 0);
+  assert.equal(empty.props.minHeight, 24);
 
-  // Running state: bubbles collapse >6 lines, borderless tool fold & plan, single-line composer with ↑.
   const expanded = new Set();
   const fold = { isOpen: (k) => expanded.has(k), toggle: (k) => { expanded.has(k) ? expanded.delete(k) : expanded.add(k); } };
   const running = sampleView({ queuedCount: 1 });
@@ -115,74 +127,114 @@ test("desktopPaneBody renders empty, running, completed states with compact nati
   const tree = desktopPaneBody(ui, {
     threads: [running, waitingTask, failedTask],
     now,
+    rows: 28,
     selected: "rec-1",
     onSelect: () => {},
     fold,
     composer,
   });
 
+  // Layout spacing and bottom pinning.
+  assert.equal(tree.props.minHeight, 28);
+  assert.equal(tree.props.paddingTop, "sm");
+  assert.equal(tree.props.paddingBottom, 2);
+  assert.equal(tree.props.gap, "lg");
+  const [traceBox, footerBox] = tree.children;
+  assert.equal(traceBox.props.flexGrow, 1);
+  assert.equal(traceBox.props.gap, "md");
+  assert.equal(footerBox.props.flexShrink, 0);
+  assert.equal(footerBox.props.gap, "md");
+  assert.equal(footerBox.children[0].props.gap, undefined);
+
+  // Top data.files summary is removed; no streaming ellipsis line.
   const allText = textOf(tree);
+  assert.equal(allText.includes("/tmp/scratch/greet.mjs"), false);
+  assert.equal(traceBox.children.some((n) => n.type === "Text" && textOf(n) === "…"), false);
   assert.doesNotMatch(allText, /────|❯|◆|◇|✻/);
-  assert.equal(collect(tree, (n) => n.props.backgroundColor === "rgb(80,80,80)" || n.props.color === "cyan").length, 0);
-  // Brief > 6 lines starts collapsed with Show more and expands on toggle.
+
+  // Every plain Button wraps a Box so Desktop draws it with 0px horizontal padding.
+  const plainBtns = collect(tree, (n) => n.type === "Button" && n.props.plain);
+  assert.ok(plainBtns.length >= 5);
+  for (const btn of plainBtns) {
+    assert.equal(btn.children[0]?.type, "Box", `plain button ${btn.props.key} must wrap a Box for alignment`);
+  }
+
+  // Message cards have round border, #8080801a fill, separate caption source, and Markdown body.
+  const cards = collect(traceBox, (n) => n.type === "Box" && n.props.borderStyle === "round");
+  assert.ok(cards.length >= 3);
+  for (const c of cards) {
+    assert.equal(c.props.backgroundColor, "#8080801a");
+    assert.equal(c.children[0].type, "Text");
+    assert.equal(c.children[0].props.size, "caption");
+    assert.equal(c.children[1].type, "Markdown");
+  }
+
+  // Brief > 6 lines collapses with aligned Show more button.
   const showMore = collect(tree, (n) => n.type === "Button" && n.props.label === "Show more")[0];
   assert.ok(showMore);
   assert.equal(allText.includes("Line 8"), false);
   showMore.props.onPress();
-  const afterExpand = desktopPaneBody(ui, { threads: [running, waitingTask, failedTask], now, selected: "rec-1", onSelect: () => {}, fold, composer });
+  const afterExpand = desktopPaneBody(ui, { threads: [running, waitingTask, failedTask], now, rows: 28, selected: "rec-1", onSelect: () => {}, fold, composer });
   assert.equal(textOf(afterExpand).includes("Line 8"), true);
-  assert.ok(collect(afterExpand, (n) => n.type === "Button" && n.props.label === "Show less")[0]);
 
-  // Bubble uses userMessageBackground; no outer borders on folds/plan/composer.
-  assert.ok(collect(tree, (n) => n.type === "Box" && n.props.backgroundColor === "userMessageBackground").length >= 2);
-  assert.equal(collect(tree, (n) => n.props.borderStyle).length, 0);
-
-  // Composer: single-line native Input with ↑ submitLabel, no Queue/Interrupt buttons.
-  const inputs = collect(tree, (n) => n.type === "Input");
+  // Composer uses rows: 2 textarea with ↑ submitLabel.
+  const inputs = collect(footerBox, (n) => n.type === "Input");
   assert.equal(inputs.length, 1);
-  assert.equal(inputs[0].props.rows, 1);
+  assert.equal(inputs[0].props.rows, 2);
   assert.equal(inputs[0].props.submitLabel, "↑");
   assert.equal(inputs[0].props.placeholder, "Steer this task…");
-  assert.equal(collect(tree, (n) => n.type === "Button" && (n.props.key?.startsWith("codex_act_") || /^(queue|interrupt)$/i.test(n.props.label ?? ""))).length, 0);
 
-  // Task list: only failed and waiting carry colored status text; running status text stays dim.
-  const taskBtns = collect(tree, (n) => n.type === "Button" && n.props.key?.startsWith("codex_tab_"));
+  // Status row sits at the end of traceBox with action priority: compacting > thinking > activitySummary > Working.
+  assert.match(textOf(traceBox.children.at(-1)), /Running regression tests.*48k\/200k/);
+  const compactTree = desktopPaneBody(ui, { threads: [sampleView({ compactingSince: "2026-12-10T01:01:00Z", thinkingSince: "2026-12-10T01:01:10Z" })], now, selected: "rec-1", onSelect: () => {} });
+  assert.match(textOf(compactTree.children[0].children.at(-1)), /Compacting context/);
+  const thinkTree = desktopPaneBody(ui, { threads: [sampleView({ thinkingSince: "2026-12-10T01:01:10Z" })], now, selected: "rec-1", onSelect: () => {} });
+  assert.match(textOf(thinkTree.children[0].children.at(-1)), /Thinking/);
+  const workingTree = desktopPaneBody(ui, { threads: [sampleView({ activitySummary: undefined })], now, selected: "rec-1", onSelect: () => {} });
+  assert.match(textOf(workingTree.children[0].children.at(-1)), /Working/);
+
+  // Task list puts dot + name + status inside the Button; only waiting/failed status words carry color.
+  const taskBtns = collect(footerBox, (n) => n.type === "Button" && n.props.key?.startsWith("codex_tab_"));
   assert.equal(taskBtns.length, 3);
-  assert.equal(collect(taskBtns[0], (n) => n.type === "Text" && n.props.color).length, 0);
+  assert.ok(textOf(taskBtns[0]).startsWith("● "));
   assert.ok(collect(taskBtns[1], (n) => n.type === "Text" && n.props.color === "warning" && textOf(n) === "waiting")[0]);
   assert.ok(collect(taskBtns[2], (n) => n.type === "Text" && n.props.color === "error" && textOf(n) === "failed")[0]);
 
-  // Pending question renders at the very end of the trace, after thinking and queued prompts.
-  const waitingWithAll = sampleView({
+  // Pending question renders as a clean card right before the status row (deduped from tail question.opened).
+  const waitingView = sampleView({
     status: "waiting-for-answer",
-    thinkingSince: "2026-12-10T01:01:10Z",
     plan: null,
     pendingQuestion: {
       requestId: "req-1",
-      text: "Proceed with cleanup?",
+      text: "Fallback text",
       openedAt: "2026-12-10T01:01:20Z",
       expiresAt: "2026-12-10T01:06:20Z",
     },
+    tail: [
+      { seq: "2", at: "2026-12-10T01:01:20Z", type: "question.opened", text: "Question request=req-1 ids=q1,q1_other: [q1] Proceed? Options: Yes; No. | [q1_other] Optional free-form answer to: Proceed?" },
+    ],
   });
-  const waitingTree = desktopPaneBody(ui, { threads: [waitingWithAll], now, selected: "rec-1", onSelect: () => {} });
-  const traceChildren = waitingTree.children[0].children;
-  const lastTraceText = textOf(traceChildren.at(-1));
-  assert.match(lastTraceText, /Waiting for answer/);
-  assert.match(lastTraceText, /Proceed with cleanup\?/);
-  const fullTraceText = textOf(waitingTree.children[0]);
-  assert.ok(fullTraceText.indexOf("Thinking") < fullTraceText.indexOf("Check git status after tests"));
-  assert.ok(fullTraceText.indexOf("Check git status after tests") < fullTraceText.indexOf("Waiting for answer"));
+  const waitingTree = desktopPaneBody(ui, { threads: [waitingView], now, selected: "rec-1", onSelect: () => {} });
+  const wChildren = waitingTree.children[0].children;
+  const qCard = wChildren.at(-2);
+  assert.equal(qCard.props.borderStyle, "round");
+  assert.equal(qCard.children[0].props.color, "warning");
+  assert.equal(textOf(qCard.children[0]), "Waiting for answer");
+  assert.equal(qCard.children[1].type, "Markdown");
+  assert.doesNotMatch(textOf(qCard), /request=|q1_other/);
+  assert.equal((textOf(waitingTree.children[0]).match(/Proceed\?/g) ?? []).length, 1);
+  assert.match(textOf(wChildren.at(-1)), /Waiting for answer/);
 
-  // Completed state: hides status bar and switches placeholder to new round while keeping ↑.
+  // Completed state hides status row and switches placeholder to new round.
   const done = sampleView({ status: "completed", activeRoundId: null, endedAt: "2026-12-10T01:01:20Z", activitySummary: "Should not appear" });
   const doneTree = desktopPaneBody(ui, { threads: [done], now, selected: "rec-1", onSelect: () => {}, composer });
   assert.equal(textOf(doneTree).includes("Should not appear"), false);
   const doneInput = collect(doneTree, (n) => n.type === "Input")[0];
-  assert.equal(doneInput.props.submitLabel, "↑");
+  assert.equal(doneInput.props.rows, 2);
   assert.equal(doneInput.props.placeholder, "Start a new round in this thread…");
 });
 
-test("registerTaskPane routes e.surface === 'desktop' to desktopPaneBody without redrawing on typing", () => {
+test("registerTaskPane routes e.surface === 'desktop' to desktopPaneBody with rows=2 and visible bodyRows", () => {
   const hooks = new Map();
   registerTaskPane((event, matcher, cb) => {
     const key = typeof matcher === "function" ? event : `${event}:${matcher?.component ?? ""}`;
@@ -206,16 +258,16 @@ test("registerTaskPane routes e.surface === 'desktop' to desktopPaneBody without
     surface: "desktop",
     component: "Pane",
     requestId: "codex_tasks",
-    props: { isFocused: true, bodyColumns: 80, scroll: { bodyRows: 24 } },
+    props: { isFocused: true, bodyColumns: 80, scroll: { bodyRows: 26 } },
   }, () => null);
   assert.equal(desktopTree.props.width, undefined);
-  assert.equal(desktopTree.props.paddingX, "sm");
+  assert.equal(desktopTree.props.minHeight, 26);
 
   const terminalTree = render($, {
     surface: "terminal",
     component: "Pane",
     requestId: "codex_tasks",
-    props: { isFocused: true, bodyColumns: 80, scroll: { bodyRows: 24 } },
+    props: { isFocused: true, bodyColumns: 80, scroll: { bodyRows: 26 } },
   }, () => null);
   assert.equal(terminalTree.props.width, 80);
   assert.equal(terminalTree.props.paddingLeft, 1);

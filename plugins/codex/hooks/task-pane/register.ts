@@ -2064,7 +2064,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     state.paneRows = paneRows
     const fieldKey = shownId ? inputKey(state, shownId) : ''
     const draftText = shownId ? (state.drafts.get(shownId) ?? state.seeds.get(shownId) ?? '') : ''
-    const draftRows = desktop ? 1 : (shown && shownId ? composerRows(draftText, paneColumns, paneRows, threads.length, hasActiveRound(shown)) : 1)
+    const draftRows = desktop ? 2 : (shown && shownId ? composerRows(draftText, paneColumns, paneRows, threads.length, hasActiveRound(shown)) : 1)
     if (shownId) state.inputRows.set(shownId, draftRows)
     const composer = shown && shownId && 'Input' in ui && ui.Input ? {
       Input: ui.Input,
@@ -2108,7 +2108,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
       },
     } : undefined
     const tree = desktop
-      ? desktopPaneBody(ui, { threads, now: state.now, selected: state.selected, onSelect: select, background, fold, composer })
+      ? desktopPaneBody(ui, { threads, now: state.now, rows: paneRows, selected: state.selected, onSelect: select, background, fold, composer })
       : paneBody(ui, threads, paneColumns, paneRows, state.now, state.selected, select, background, fold, composer)
     // The status line is the tree's last row and the engine scrolls the whole
     // tree, so a trace that grows carries the status off the bottom of the
