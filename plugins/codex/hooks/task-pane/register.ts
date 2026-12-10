@@ -131,6 +131,7 @@ type State = {
   activitySaved: string
   // When the companion last listed this session's threads; 0 lists next poll.
   listedAt: number
+  desktop: boolean
   paneFocused: boolean
   paneColumns: number
   paneRows: number
@@ -1667,7 +1668,7 @@ function bootstrap($: EngineInterface, state: State, push: boolean): Promise<str
       // Asking only when the figure it draws has actually changed keeps a task
       // that has been running for an hour from rebuilding the trace every second.
       state.timers.push($.clock.every(1000, async () => {
-        if (state.replaced || !state.opened) return
+        if (state.replaced || !state.opened || (state.desktop && isInputKey(state.ring))) return
         const now = await $.clock.now()
         state.now = now
         const clock = [...state.views.values()].filter(view => !isOver(view))
@@ -1747,7 +1748,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     liveRoots: new Set<string>(), channel: '', channelOn: false, director, midTurnSubmit: false, modPush: false, channelHold: false, hold: null, goal: false,
     instance: Math.random().toString(36).slice(2), replaced: false, timers: [],
     summaries, activities: activityState(), activitySaved: '{}', listedAt: 0,
-    paneFocused: false, paneColumns: 100, paneRows: 12, drafts: new Map(), seeds: new Map(), inputRevs: new Map(), inputRows: new Map(), sending: new Map(), notices: new Map(),
+    desktop: false, paneFocused: false, paneColumns: 100, paneRows: 12, drafts: new Map(), seeds: new Map(), inputRevs: new Map(), inputRows: new Map(), sending: new Map(), notices: new Map(),
   }
 
   on('session.start', async ($, e, next) => {
@@ -1988,6 +1989,10 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
   // they move the trace, not the ring.
   on('ui.focus', ($, e, next) => {
     if (e.requestId !== PANE) return next(e)
+    if (state.desktop) {
+      state.ring = e.element
+      return next(e)
+    }
     const threads = visibleThreads(state)
     const tabs = threads.map(view => `codex_tab_${view.recordId ?? view.jobId}`)
     const shown = threads.find(view => (view.recordId ?? view.jobId) === state.selected) ?? threads[0]
@@ -2026,6 +2031,8 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     // An unasked pane waiting for room may now be placed after a resize.
     state.opened = true
     state.shown = true
+    const desktop = e.surface === 'desktop'
+    state.desktop = desktop
     state.paneFocused = Boolean(e.props.isFocused)
     const threads = visibleThreads(state)
     if (state.selected && !threads.some(view => (view.recordId ?? view.jobId) === state.selected)) {
@@ -2042,7 +2049,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
       // from a task other than the one on screen, or landed on it and changed
       // nothing. The ring follows the click.
       state.ring = `codex_tab_${recordId}`
-      void $.ui.focus({ requestId: PANE, key: state.ring }).catch(() => {})
+      if (!desktop) void $.ui.focus({ requestId: PANE, key: state.ring }).catch(() => {})
       // A thread is switched to in order to see what it is doing now, and its
       // trace is drawn whole, so the window starts at the end of it.
       state.toEnd = true
@@ -2057,7 +2064,6 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
       },
     }
     const ui = $.ui.resolve(e)
-    const desktop = e.surface === 'desktop'
     const paneColumns = Math.max(20, e.props.bodyColumns)
     const paneRows = Math.max(6, e.props.scroll?.bodyRows ?? 12)
     state.paneColumns = paneColumns

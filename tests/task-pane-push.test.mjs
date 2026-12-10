@@ -54,6 +54,8 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
   const debugLogs = [];
   const toasts = [];
   const notices = [];
+  const invalidations = [];
+  const focusCalls = [];
   let now = options.now ?? Date.now();
   let startedAt = options.startedAt ?? now;
   const workspaceRoot = options.workspaceRoot ?? "/work";
@@ -163,9 +165,9 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
     } },
     tool: { call: async (request) => options.toolCall ? options.toolCall(request) : assert.fail("no real monitors") },
     ...(options.submit && { prompt: { submit: options.submit } }),
-    ui: { panes: async () => options.panes ?? [], open: async (request) => { if (options.open) await options.open(); opened.push(request); return request.focus ? options.focusResult ?? { isPlaced: true } : openResult; }, close: async () => {}, invalidate: () => {}, log: (text, options) => (options?.to === "debug" ? debugLogs : logs).push(text), toast: (text) => toasts.push(text),
+    ui: { panes: async () => options.panes ?? [], open: async (request) => { if (options.open) await options.open(); opened.push(request); return request.focus ? options.focusResult ?? { isPlaced: true } : openResult; }, close: async () => {}, invalidate: (event) => { invalidations.push(event); }, log: (text, options) => (options?.to === "debug" ? debugLogs : logs).push(text), toast: (text) => toasts.push(text),
       notify: async (text) => { notices.push(text); if (options.notify) return options.notify(); return { isSent: true, channel: "terminal_bell" }; },
-      focus: async () => ({}), scroll: async () => {}, resolve: () => Object.fromEntries(["Box", "Text", "Code", "Markdown", "Button", "Input"].map((key) => [key, element(key)])) },
+      focus: async (request) => { focusCalls.push(request); return {}; }, scroll: async () => {}, resolve: () => Object.fromEntries(["Box", "Text", "Code", "Markdown", "Button", "Input"].map((key) => [key, element(key)])) },
   };
   registerTaskPane((event, matcher, callback) => hooks.set(`${event}:${matcher?.component ?? ""}`, callback ?? matcher), new Set(), undefined, options.push ?? false,
     options.tools, options.director, undefined, options.activitySummaries ?? false);
@@ -180,7 +182,7 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
   await hooks.get("session.start:")(engine, { isInteractive: options.isInteractive ?? true }, async () => {});
   await settle(0);
   return {
-    files, jobPath, viewPath, live, stored, listing, opened, logs, debugLogs, toasts, notices, statPaths, refusedReads, observed, acks, timers, writes: () => writes,
+    files, jobPath, viewPath, live, stored, listing, opened, logs, debugLogs, toasts, notices, invalidations, focusCalls, statPaths, refusedReads, observed, acks, timers, writes: () => writes,
     autocomplete: async (text) => { const token = /\S*$/.exec(text)[0]; return hooks.get("prompt.autocomplete:")(engine,
       { text, token, cursor: text.length, start: text.length - token.length }, async () => ({ suggestions: [] })); },
     removeDir: (path) => { dirs.delete(path); },
@@ -223,10 +225,11 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
     turn: async (reason = "answer") => hooks.get("turn.complete:")(engine, { reason }, async () => ({ text: "" })),
     focus: async (element) => hooks.get("ui.focus:")(engine, { requestId: "codex_tasks", element }, async (event) => event),
     command: async (args) => hooks.get("command.run:")(engine, { command: "codex:tasks", args }, async () => assert.fail("command escaped")),
+    clockTick: async () => timers.get(1000)?.(),
     render: async () => JSON.stringify(await hooks.get("ui.render:Pane")(engine,
       { requestId: "codex_tasks", props: { bodyColumns: 100 } }, async () => {})),
-    renderTree: async (props = {}) => hooks.get("ui.render:Pane")(engine,
-      { requestId: "codex_tasks", props: { bodyColumns: 100, ...props } }, async () => {}),
+    renderTree: async (props = {}, surface = "terminal") => hooks.get("ui.render:Pane")(engine,
+      { surface, requestId: "codex_tasks", props: { bodyColumns: 100, ...props } }, async () => {}),
   };
 }
 
@@ -2618,4 +2621,68 @@ test("mod-native async push drains outbox with full text, blocks channel double-
   await waitFor(() => released > beforeRelease, "stale reserve release", 2000);
   assert.equal(submitted.length, beforeSwitch);
   assert.equal(wasDelivered(event2), false);
+});
+
+test("desktop pane keeps fold focus without switching tasks and skips clock redraws while input is focused", async () => {
+  const findAll = (tree, pred, out = []) => {
+    if (!tree || typeof tree === "string") return out;
+    if (pred(tree)) out.push(tree);
+    for (const child of Array.isArray(tree.children) ? tree.children : [tree.children]) findAll(child, pred, out);
+    return out;
+  };
+  const now = Date.parse("2026-12-10T01:00:00Z");
+  const base = "/home/test/.claude/plugins/data/codex/state/main";
+  const viewBPath = `${base}/thread-records/record-b/live-view.json`;
+  const liveB = {
+    schemaVersion: 1, recordId: "record-b", jobId: "job-b", label: "Beta task",
+    status: "running", startedAt: new Date(now + 1000).toISOString(), endedAt: null,
+    activeRoundId: "job-b", latestRoundId: "job-b", rounds: [], tail: [],
+    activeCommands: [], files: [], pendingQuestion: null, lastMessage: null,
+    usage: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, complete: false },
+    history: { continuity: "complete", committedSeq: "0" },
+  };
+  const pane = await paneHarness(new Map(), { isPlaced: true }, "session", {
+    now,
+    watch: false,
+    preset: [[viewBPath, liveB]],
+  });
+  pane.list([
+    ...pane.listing,
+    { id: "record-b", recordId: "record-b", jobId: "job-b", label: liveB.label, status: "running", live: true, sessionIds: ["session"], viewPath: viewBPath, historyAvailable: false, directorPush: true },
+  ]);
+  await pane.tick();
+
+  // Render on Desktop and select the second task (record-a; record-b is first because it started later).
+  const initial = await pane.renderTree({ isFocused: true }, "desktop");
+  const tabA = findAll(initial, (n) => n.type === "Button" && n.key === "codex_tab_record-a")[0];
+  assert.ok(tabA);
+  tabA.onPress();
+  assert.equal(pane.focusCalls.length, 0, "Desktop select must not call $.ui.focus");
+
+  const selectedTree = await pane.renderTree({ isFocused: true }, "desktop");
+  const inputA = findAll(selectedTree, (n) => n.type === "Input")[0];
+  assert.equal(inputA.key, "codex_input_record-a_0");
+
+  // Focusing a fold twice in a row on Desktop must keep element unchanged, not switch tasks, and not redraw.
+  const invBeforeFold = pane.invalidations.length;
+  assert.equal((await pane.focus("codex_fold_1")).element, "codex_fold_1");
+  assert.equal((await pane.focus("codex_fold_1")).element, "codex_fold_1");
+  assert.equal(pane.invalidations.length, invBeforeFold);
+  const afterFold = await pane.renderTree({ isFocused: true }, "desktop");
+  assert.equal(findAll(afterFold, (n) => n.type === "Input")[0].key, "codex_input_record-a_0");
+
+  // While input is focused on Desktop, the 1s clock tick skips ui.invalidate('ui.render').
+  assert.equal((await pane.focus(inputA.key)).element, inputA.key);
+  const invBeforeTick = pane.invalidations.length;
+  pane.advance(2000);
+  await pane.clockTick();
+  pane.advance(2000);
+  await pane.clockTick();
+  assert.equal(pane.invalidations.length, invBeforeTick, "clock tick must not redraw while Desktop input is focused");
+
+  // Moving focus away from the input restores 1s clock redraws.
+  assert.equal((await pane.focus("codex_fold_1")).element, "codex_fold_1");
+  pane.advance(2000);
+  await pane.clockTick();
+  assert.equal(pane.invalidations.length, invBeforeTick + 1, "clock tick must resume redrawing after focus leaves input");
 });
