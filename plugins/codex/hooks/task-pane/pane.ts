@@ -1,12 +1,14 @@
 import type { Elements } from 'claude-code'
 import { cellWidth, clip } from '../live-tool-row/format.ts'
-import { isOver, liveTree } from '../live-tool-row/view.ts'
+import { hasActiveRound } from '../live-tool-row/trace-model.ts'
+import { liveTree } from '../live-tool-row/view.ts'
 import type { Fold, LiveView } from '../live-tool-row/view.ts'
+export { hasActiveRound } from '../live-tool-row/trace-model.ts'
 
 export type PaneView = LiveView & { queuedCount?: number }
 
 export type PaneComposer = {
-  Input: Elements['terminal']['Input']
+  Input: Elements['terminal']['Input'] | Elements['desktop']['Input']
   key: string
   value: string
   rows?: number
@@ -65,11 +67,6 @@ const IDLE_SUBMIT_LABEL = 'new round'
 const IDLE_FULL_HINT = '⏎ new round · starts a follow-up in this thread'
 const IDLE_SHORT_HINT = '⏎ new round · same thread'
 const INPUT_MIN_COLUMNS = 12
-
-export function hasActiveRound(view: Pick<LiveView, 'status' | 'endedAt' | 'activeRoundId'>): boolean {
-  if (view.activeRoundId !== undefined) return Boolean(view.activeRoundId)
-  return !isOver(view) && view.status !== 'queued'
-}
 
 function submitLabelFor(active: boolean): string {
   return active ? SUBMIT_LABEL : IDLE_SUBMIT_LABEL

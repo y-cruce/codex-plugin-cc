@@ -7,6 +7,7 @@ import type { DirectorTools } from '../director-tools/register.ts'
 import { clip, elapsed } from '../live-tool-row/format.ts'
 import { isOver, latestRound, PANE_USER_PREFIX } from '../live-tool-row/view.ts'
 import type { LiveView } from '../live-tool-row/view.ts'
+import { desktopPaneBody } from './desktop-pane.ts'
 import { composerRows, hasActiveRound, paneBody } from './pane.ts'
 import type { PaneView } from './pane.ts'
 import { activityState, activityRequests, activityText, finishActivity } from './activity.ts'
@@ -2056,13 +2057,14 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
       },
     }
     const ui = $.ui.resolve(e)
+    const desktop = e.surface === 'desktop'
     const paneColumns = Math.max(20, e.props.bodyColumns)
     const paneRows = Math.max(6, e.props.scroll?.bodyRows ?? 12)
     state.paneColumns = paneColumns
     state.paneRows = paneRows
     const fieldKey = shownId ? inputKey(state, shownId) : ''
     const draftText = shownId ? (state.drafts.get(shownId) ?? state.seeds.get(shownId) ?? '') : ''
-    const draftRows = shown && shownId ? composerRows(draftText, paneColumns, paneRows, threads.length, hasActiveRound(shown)) : 1
+    const draftRows = desktop ? 1 : (shown && shownId ? composerRows(draftText, paneColumns, paneRows, threads.length, hasActiveRound(shown)) : 1)
     if (shownId) state.inputRows.set(shownId, draftRows)
     const composer = shown && shownId && 'Input' in ui && ui.Input ? {
       Input: ui.Input,
@@ -2075,6 +2077,10 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
       onInput: (value: string) => {
         state.drafts.set(shownId, value)
         const cleared = state.notices.delete(shownId)
+        if (desktop) {
+          if (cleared) $.ui.invalidate('ui.render')
+          return
+        }
         const current = state.views.get(shownId) ?? shown
         const nextRows = composerRows(value, state.paneColumns, state.paneRows, visibleThreads(state).length, hasActiveRound(current))
         const prevRows = state.inputRows.get(shownId) ?? 1
@@ -2101,7 +2107,9 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
         void sendPaneMessage($, state, shown, 'interrupt', value)
       },
     } : undefined
-    const tree = paneBody(ui, threads, paneColumns, paneRows, state.now, state.selected, select, background, fold, composer)
+    const tree = desktop
+      ? desktopPaneBody(ui, { threads, now: state.now, selected: state.selected, onSelect: select, background, fold, composer })
+      : paneBody(ui, threads, paneColumns, paneRows, state.now, state.selected, select, background, fold, composer)
     // The status line is the tree's last row and the engine scrolls the whole
     // tree, so a trace that grows carries the status off the bottom of the
     // window. `end` keeps up with a tree that grows until something else moves
