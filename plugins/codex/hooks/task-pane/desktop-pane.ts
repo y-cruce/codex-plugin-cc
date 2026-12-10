@@ -37,6 +37,7 @@ export type DesktopComposer = {
   notice?: { text: string; error?: boolean }
   onInput: (value: string) => void
   onSubmit: (value: string) => void
+  onSend?: () => void
 }
 
 export type DesktopPaneModel = {
@@ -535,24 +536,57 @@ function taskList(
   })
 }
 
-function desktopComposer(ui: Pick<DesktopPaneUI, 'Text'>, composer: DesktopComposer, active: boolean) {
+function desktopComposer(ui: Pick<DesktopPaneUI, 'Box' | 'Text' | 'Button'>, composer: DesktopComposer, active: boolean) {
+  const { Box, Text, Button } = ui
   const errorNotice = !composer.sending && composer.notice?.error ? composer.notice.text : null
   const placeholder = composer.sending
     ? `Sending (${composer.sending})…`
     : active
       ? 'Steer this task…'
       : 'Start a new round in this thread…'
+  // Desktop draws a blue focus-visible ring outside the textarea. Keeping the
+  // submit button outside the form and clipping the Input inside a
+  // round-bordered Box hides all four sides and corners of that ring.
   return [
-    composer.Input({
-      key: composer.key,
-      value: composer.value,
-      placeholder,
-      submitLabel: '↑',
-      rows: 2,
-      onInput: composer.onInput,
-      onSubmit: composer.onSubmit,
+    Box({
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 'xs',
+      children: [
+        Box({
+          flexDirection: 'column',
+          flexGrow: 1,
+          flexShrink: 1,
+          minWidth: 0,
+          borderStyle: 'round',
+          borderColor: '#00000000',
+          padding: 0,
+          overflow: 'hidden',
+          children: [
+            composer.Input({
+              key: composer.key,
+              value: composer.value,
+              placeholder,
+              rows: 2,
+              onInput: composer.onInput,
+              onSubmit: composer.onSubmit,
+            }),
+          ],
+        }),
+        Box({
+          alignSelf: 'flex-start',
+          flexShrink: 0,
+          children: [
+            Button({
+              key: 'codex_btn_submit',
+              label: '↑',
+              onPress: () => composer.onSend ? composer.onSend() : composer.onSubmit(composer.value),
+            }),
+          ],
+        }),
+      ],
     }),
-    ...(errorNotice ? [ui.Text({ size: 'caption', color: 'error', wrap: 'wrap', children: errorNotice })] : []),
+    ...(errorNotice ? [Text({ size: 'caption', color: 'error', wrap: 'wrap', children: errorNotice })] : []),
   ]
 }
 

@@ -4,8 +4,8 @@ import { admitDirector, bindDirector, directorIngress, forwardDirectorEvents } f
 import type { DirectorChannel, DirectorEvent } from '../director-channel/register.ts'
 import { companionEnv, DELIVERY, directorTools, discard, scratch, startDirectorTools } from '../director-tools/register.ts'
 import type { DirectorTools } from '../director-tools/register.ts'
-import { clip, elapsed } from '../live-tool-row/format.ts'
-import { isOver, latestRound, PANE_USER_PREFIX } from '../live-tool-row/view.ts'
+import { clip } from '../live-tool-row/format.ts'
+import { isOver, PANE_USER_PREFIX } from '../live-tool-row/view.ts'
 import type { LiveView } from '../live-tool-row/view.ts'
 import { desktopPaneBody } from './desktop-pane.ts'
 import { composerRows, hasActiveRound, paneBody } from './pane.ts'
@@ -934,7 +934,12 @@ async function refreshViews($: EngineInterface, state: State, reconcile = false)
       const foreign = owners.length > 0 && !owners.includes(state.sessionId)
       if (state.paths.get(id) !== path) continue
       if (read) state.mtimes.set(id, stat.mtimeMs)
-      state.views.set(id, { ...view, foreign })
+      // A running view is read again every tick for its job's status. Redrawing
+      // one that came back the same rebuilds the pane several times a second,
+      // which on Desktop jitters the body and flickers a focused field.
+      const latest = { ...view, foreign }
+      if (cached && JSON.stringify(cached) === JSON.stringify(latest)) continue
+      state.views.set(id, latest)
       changed = true
     } catch {
       // The hooks worker transports error messages without Node's error.code.
@@ -1662,18 +1667,17 @@ function bootstrap($: EngineInterface, state: State, push: boolean): Promise<str
         void flushStore($, state)
         void discoverRoots($, state).then(() => poll($, state)).then(() => answer($, state))
       }))
-      // The heading's clock moves on its own, and nothing else asks for the redraw
-      // that shows it: a job that is thinking writes no view file, so the pane
-      // would sit at the second of the last event and then jump over the silence.
-      // Asking only when the figure it draws has actually changed keeps a task
-      // that has been running for an hour from rebuilding the trace every second.
+      // The clocks move on their own, and nothing else asks for the redraw that
+      // shows them: a job that is thinking writes no view file, so the pane would
+      // sit at the second of the last event and then jump over the silence.
+      // Desktop rebuilds the whole body to redraw it, so its clocks step slower.
       state.timers.push($.clock.every(1000, async () => {
         if (state.replaced || !state.opened || (state.desktop && isInputKey(state.ring))) return
         const now = await $.clock.now()
         state.now = now
-        const clock = [...state.views.values()].filter(view => !isOver(view))
-          .map(view => elapsed(latestRound(view)?.startedAt ?? view.startedAt, now)).join(' ')
-        if (!clock || clock === state.clock) return
+        if (![...state.views.values()].some(view => !isOver(view))) return
+        const clock = String(Math.floor(now / (state.desktop ? 10000 : 1000)))
+        if (clock === state.clock) return
         state.clock = clock
         $.ui.invalidate('ui.render')
       }))
@@ -2099,6 +2103,12 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
         if (state.sending.has(shownId) || !value.trim()) return
         const current = state.views.get(shownId) ?? shown
         void sendPaneMessage($, state, current, hasActiveRound(current) ? 'steer' : 'queue', value, true)
+      },
+      onSend: () => {
+        const value = state.drafts.get(shownId) ?? state.seeds.get(shownId) ?? ''
+        if (state.sending.has(shownId) || !value.trim()) return
+        const current = state.views.get(shownId) ?? shown
+        void sendPaneMessage($, state, current, hasActiveRound(current) ? 'steer' : 'queue', value, false)
       },
       onQueue: () => {
         if (!state.paneFocused || state.ring !== inputKey(state, shownId) || state.sending.has(shownId)) return

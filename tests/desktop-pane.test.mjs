@@ -177,12 +177,20 @@ test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered ca
   const afterExpand = desktopPaneBody(ui, { threads: [running, waitingTask, failedTask], now, rows: 28, selected: "rec-1", onSelect: () => {}, fold, composer });
   assert.equal(textOf(afterExpand).includes("Line 8"), true);
 
-  // Composer uses rows: 2 textarea with ↑ submitLabel.
+  // Composer clips a rows: 2 textarea without submitLabel inside a round Box, beside an independent ↑ Button.
   const inputs = collect(footerBox, (n) => n.type === "Input");
   assert.equal(inputs.length, 1);
   assert.equal(inputs[0].props.rows, 2);
-  assert.equal(inputs[0].props.submitLabel, "↑");
+  assert.equal(inputs[0].props.submitLabel, undefined);
   assert.equal(inputs[0].props.placeholder, "Steer this task…");
+  const clipBox = collect(footerBox, (n) => n.type === "Box" && n.props.overflow === "hidden" && n.props.borderStyle === "round")[0];
+  assert.ok(clipBox);
+  assert.equal(clipBox.props.borderColor, "#00000000");
+  assert.equal(clipBox.props.padding, 0);
+  assert.equal(clipBox.children[0].type, "Input");
+  const sendBtn = collect(footerBox, (n) => n.type === "Button" && n.props.key === "codex_btn_submit")[0];
+  assert.ok(sendBtn);
+  assert.equal(sendBtn.props.label, "↑");
 
   // Status row sits at the end of traceBox with action priority: compacting > thinking > activitySummary > Working.
   assert.match(textOf(traceBox.children.at(-1)), /Running regression tests.*48k\/200k/);

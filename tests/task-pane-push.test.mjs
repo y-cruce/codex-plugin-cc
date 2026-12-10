@@ -1054,15 +1054,24 @@ test("an older queued listing cannot roll an active round back", async (t) => {
   assert.doesNotMatch(await pane.render(), /queued/);
 });
 
-test("the independent view timer reconciles a job while a poll waits and mtime stays unchanged", async (t) => {
+test("the independent view timer redraws only a changed view and reconciles a job while a poll waits", async (t) => {
   isolateTestEnvironment(t);
   const pane = await paneHarness();
+  await pane.tick();
+  const drawn = pane.invalidations.length;
+  for (const unchanged of [true, false]) {
+    pane.viewTick(unchanged);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await pane.tick();
+  assert.equal(pane.invalidations.length, drawn, "a running view that came back the same must not redraw");
   const held = pane.holdThreadsRead();
   const polling = pane.tick();
   await held.reading;
   pane.files.set(pane.jobPath, { ...pane.files.get(pane.jobPath), status: "completed", completedAt: new Date().toISOString() });
   pane.viewTick(true);
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pane.invalidations.length, drawn + 1);
   assert.match(await pane.render(), /completed/);
   assert.doesNotMatch(await pane.render(), /running/);
   held.release();
@@ -2680,9 +2689,96 @@ test("desktop pane keeps fold focus without switching tasks and skips clock redr
   await pane.clockTick();
   assert.equal(pane.invalidations.length, invBeforeTick, "clock tick must not redraw while Desktop input is focused");
 
-  // Moving focus away from the input restores 1s clock redraws.
+  // Moving focus away from the input restores the clock's redraws, ten seconds apart.
   assert.equal((await pane.focus("codex_fold_1")).element, "codex_fold_1");
-  pane.advance(2000);
+  pane.advance(10000);
+  await pane.clockTick();
   await pane.clockTick();
   assert.equal(pane.invalidations.length, invBeforeTick + 1, "clock tick must resume redrawing after focus leaves input");
+});
+
+test("desktop send button and Enter submit share the same send, clear, and error-restore path", async () => {
+  const findAll = (tree, pred, out = []) => {
+    if (!tree || typeof tree === "string") return out;
+    if (pred(tree)) out.push(tree);
+    for (const child of Array.isArray(tree.children) ? tree.children : [tree.children]) findAll(child, pred, out);
+    return out;
+  };
+  const drain = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+
+  for (const [finished, expectedFlag] of [[false, []], [true, ["--queue"]]]) {
+    const calls = [];
+    let gate = null;
+    const pane = await paneHarness(new Map(), { isPlaced: true }, "session", {
+      watch: false,
+      messageRun: (argv) => {
+        const promptFile = argv[argv.indexOf("--prompt-file") + 1];
+        calls.push({ argv, body: pane.files.get(promptFile) });
+        return gate.promise;
+      },
+    });
+    if (finished) {
+      const endedAt = new Date().toISOString();
+      pane.files.set(pane.jobPath, { ...pane.files.get(pane.jobPath), status: "completed", completedAt: endedAt });
+      pane.files.set(pane.viewPath, { ...pane.live, status: "completed", activeRoundId: null, endedAt });
+      pane.listing[0].status = "completed";
+      pane.listing[0].live = false;
+      pane.touch();
+      await pane.tick();
+    }
+
+    const tree = await pane.renderTree({ isFocused: true }, "desktop");
+    const input = findAll(tree, (n) => n.type === "Input")[0];
+    const sendBtn = findAll(tree, (n) => n.type === "Button" && n.key === "codex_btn_submit")[0];
+    assert.equal(input.submitLabel, undefined);
+    assert.ok(sendBtn);
+
+    // Empty draft does not send via button or Enter.
+    input.onInput("   ");
+    sendBtn.onPress();
+    input.onSubmit("   ");
+    await drain();
+    assert.equal(calls.length, 0);
+
+    // Clicking ↑ sends draft via the same companion command and ignores duplicate clicks while in flight.
+    input.onInput("via button");
+    gate = Promise.withResolvers();
+    sendBtn.onPress();
+    sendBtn.onPress();
+    input.onSubmit("duplicate enter");
+    await drain();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].argv.slice(2, 4 + expectedFlag.length), ["message", "job-a", ...expectedFlag]);
+    assert.equal(calls[0].body, "[From user via tasks pane]\nvia button");
+    gate.resolve({ exitCode: 0, stdout: "{}", stderr: "" });
+    await drain();
+    const afterOk = await pane.renderTree({ isFocused: true }, "desktop");
+    const clearedInput = findAll(afterOk, (n) => n.type === "Input")[0];
+    assert.notEqual(clearedInput.key, input.key);
+    assert.equal(clearedInput.value, "");
+
+    // Enter sends through the same path and failure via button restores draft with error notice.
+    clearedInput.onInput("via enter");
+    gate = Promise.withResolvers();
+    clearedInput.onSubmit("via enter");
+    await drain();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].argv.slice(2, 4 + expectedFlag.length), ["message", "job-a", ...expectedFlag]);
+    assert.equal(calls[1].body, "[From user via tasks pane]\nvia enter");
+    gate.resolve({ exitCode: 0, stdout: "{}", stderr: "" });
+    await drain();
+
+    const beforeFail = await pane.renderTree({ isFocused: true }, "desktop");
+    const failInput = findAll(beforeFail, (n) => n.type === "Input")[0];
+    const failBtn = findAll(beforeFail, (n) => n.type === "Button" && n.key === "codex_btn_submit")[0];
+    failInput.onInput("restore me");
+    gate = Promise.withResolvers();
+    failBtn.onPress();
+    await drain();
+    gate.resolve({ exitCode: 1, stdout: "", stderr: "delivery failed\n" });
+    await drain();
+    const afterFail = await pane.renderTree({ isFocused: true }, "desktop");
+    assert.equal(findAll(afterFail, (n) => n.type === "Input")[0].value, "restore me");
+    assert.match(JSON.stringify(afterFail), /delivery failed/);
+  }
 });
