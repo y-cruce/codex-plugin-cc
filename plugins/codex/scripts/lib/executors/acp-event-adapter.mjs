@@ -76,9 +76,23 @@ function toolContent(tool) {
   return (tool.content ?? []).flatMap((entry) => entry.type === "content" ? [contentBlock(entry.content)] : []);
 }
 
+const PLACEHOLDER_EXECUTE_TITLES = new Set(["bash", "sh", "zsh", "shell", "terminal", "execute", "run_command"]);
+
 function commandText(tool) {
   if (typeof tool.rawInput?.command === "string") return tool.rawInput.command;
   return tool.title ?? "";
+}
+
+function commandKnownFor(tool) {
+  if (typeof tool.rawInput?.command === "string" && tool.rawInput.command.trim()) return true;
+  const title = typeof tool.title === "string" ? tool.title.trim() : "";
+  return Boolean(title && title !== String(tool.toolCallId) && !PLACEHOLDER_EXECUTE_TITLES.has(title.toLowerCase()));
+}
+
+function commandCwd(tool) {
+  if (typeof tool.rawInput?.cwd === "string") return tool.rawInput.cwd;
+  if (typeof tool._cwd === "string") return tool._cwd;
+  return typeof tool._meta?.terminal_info?.cwd === "string" ? tool._meta.terminal_info.cwd : null;
 }
 
 // A tool's arguments are what the call is about, and ACP sends them as a bag
@@ -278,11 +292,12 @@ function toolSnapshot(tool) {
 
 function commandPayload(tool) {
   const output = toolContent(tool);
-  const exitCode = typeof tool.rawOutput?.exitCode === "number" ? tool.rawOutput.exitCode : null;
+  const exitCode = typeof tool.rawOutput?.exitCode === "number" ? tool.rawOutput.exitCode
+    : typeof tool._meta?.terminal_exit?.exit_code === "number" ? tool._meta.terminal_exit.exit_code : null;
   return {
     command: commandText(tool),
-    commandKnown: typeof tool.rawInput?.command === "string",
-    cwd: typeof tool.rawInput?.cwd === "string" ? tool.rawInput.cwd : null,
+    commandKnown: commandKnownFor(tool),
+    cwd: commandCwd(tool),
     status: tool.status === "failed" ? "failed" : "completed",
     exitCode,
     signal: typeof tool.rawOutput?.signal === "string" ? tool.rawOutput.signal : null,
@@ -459,6 +474,7 @@ export class AcpEventAdapter {
     for (const key of ["kind", "status", "title", "name", "content", "locations", "rawInput", "rawOutput", "_meta"]) {
       if (Object.hasOwn(update, key) && update[key] !== null) next[key] = structuredClone(update[key]);
     }
+    if (typeof update._meta?.terminal_info?.cwd === "string") next._cwd = update._meta.terminal_info.cwd;
     this.tools.set(String(update.toolCallId), next);
     return next;
   }
@@ -567,23 +583,25 @@ export class AcpEventAdapter {
       return;
     }
     if (tool.kind === "execute") {
-      const commandKnown = typeof tool.rawInput?.command === "string";
-      // A streamed call (claude-agent-acp) opens with an empty rawInput and a
-      // placeholder title, and its command follows a moment later, before it
+      const commandKnown = commandKnownFor(tool);
+      const command = commandText(tool);
+      // A streamed call (claude-agent-acp, pi-acp) opens with a placeholder title
+      // and no command yet, and its command follows a moment later, before it
       // runs. Wait for the command instead of showing the placeholder row.
-      if (this.streamedToolInput && created && !terminal && !Object.keys(tool.rawInput ?? {}).length) {
+      if (this.streamedToolInput && created && !terminal && !commandKnown) {
         tool._commandKnown = false;
         tool._shown = false;
         return;
       }
       // A call stopped before its command arrived never ran: leave no row.
       if (tool._shown === false && terminal && !commandKnown) return;
-      const refined = !created && !terminal && tool._commandKnown === false && commandKnown;
+      const refined = !created && !terminal && commandKnown && (tool._commandKnown === false || command !== tool._command);
       if (created || refined || (tool._shown === false && terminal)) {
         tool._shown = true;
         tool._commandKnown = commandKnown;
-        await this.emit("command.started", { command: commandText(tool), commandKnown,
-          cwd: typeof tool.rawInput?.cwd === "string" ? tool.rawInput.cwd : null, startedAt: this.receiveTime().toISOString() }, identity, notification);
+        tool._command = command;
+        await this.emit("command.started", { command, commandKnown,
+          cwd: commandCwd(tool), startedAt: this.receiveTime().toISOString() }, identity, notification);
       }
       if (terminal) await this.emit("command.completed", commandPayload(tool), identity, notification);
       return;

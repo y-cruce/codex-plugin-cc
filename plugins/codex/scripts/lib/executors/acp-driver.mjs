@@ -41,6 +41,10 @@ function isClaudeCodeAcp(response) {
   return response?.agentInfo?.name === "@agentclientprotocol/claude-agent-acp";
 }
 
+function isPiAcp(response) {
+  return response?.agentInfo?.name === "pi-acp";
+}
+
 function nodeWritable(node) {
   return new WritableStream({
     start(controller) {
@@ -356,7 +360,7 @@ export class AcpExecutorJobPort {
         if (!this.connection.signal.aborted) throw error;
         throw await this.decorateTransportError(error, processClosed);
       });
-    this.adapter.streamedToolInput = isClaudeCodeAcp(this.initializeResponse);
+    this.adapter.streamedToolInput = isClaudeCodeAcp(this.initializeResponse) || isPiAcp(this.initializeResponse);
     const sessionCaps = this.initializeResponse.agentCapabilities?.sessionCapabilities ?? {};
     const canLoadSession = Boolean(this.initializeResponse.agentCapabilities?.loadSession);
     this.loadSessionFallback = !sessionCaps.resume && canLoadSession;

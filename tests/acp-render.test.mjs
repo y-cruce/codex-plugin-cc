@@ -115,6 +115,19 @@ test("ACP streamed execute, read and edit tool calls update in place without dup
       finish: { toolCallId: "cmd-3", status: "completed" },
       finalText: "$ pwd",
     },
+    {
+      name: "pi-acp refines bash command via title without rawInput",
+      updates: [
+        ["tool_call", { toolCallId: "cmd-pi", kind: "execute", title: "bash", status: "pending", _meta: { terminal_info: { terminal_id: "cmd-pi", cwd: "/repo" } } }],
+        ["tool_call_update", { toolCallId: "cmd-pi", kind: "execute", title: "git status --short", status: "in_progress" }],
+        ["tool_call_update", { toolCallId: "cmd-pi", status: "in_progress", _meta: { terminal_output: { terminal_id: "cmd-pi", data: "M a.js\n" } } }],
+      ],
+      runningCmd: "git status --short",
+      runningCwd: "/repo",
+      startedCount: 1,
+      finish: { toolCallId: "cmd-pi", status: "completed", _meta: { terminal_exit: { terminal_id: "cmd-pi", exit_code: 0 } } },
+      finalText: "$ git status --short",
+    },
   ];
   for (const c of commandCases) {
     let tick = Date.parse("2026-10-23T00:00:00Z");
