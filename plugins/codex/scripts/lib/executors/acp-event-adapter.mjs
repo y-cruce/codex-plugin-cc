@@ -15,16 +15,11 @@ function textFor(blocks) {
 
 // An agent that puts no id on its messages has everything it says in a turn
 // arrive as one, the notes between its tool calls run together with the reply.
-// The reply is what it says last -- unless an earlier stretch is longer, a
-// report followed by a closing word, and then all of it is kept, in paragraphs.
+// The reply is what it says last.
 function replyIn({ content, breaks = [] }) {
   const edges = [0, ...breaks, content.length];
-  const stretches = edges.slice(1).map((end, index) => content.slice(edges[index], end))
-    .filter((blocks) => blocks.some((block) => block.type !== "text" || block.text.trim()));
-  if (stretches.length < 2) return stretches[0] ?? content;
-  const lengths = stretches.map((blocks) => textFor(blocks)?.trim().length ?? 0);
-  if (lengths.at(-1) >= Math.max(...lengths)) return stretches.at(-1);
-  return stretches.flatMap((blocks, index) => index ? [{ type: "text", text: "\n\n" }, ...blocks] : blocks);
+  return edges.slice(1).map((end, index) => content.slice(edges[index], end))
+    .findLast((blocks) => blocks.some((block) => block.type !== "text" || block.text.trim())) ?? content;
 }
 
 function fileChangeFromDiff(diff) {

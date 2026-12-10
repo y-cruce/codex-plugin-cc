@@ -90,7 +90,7 @@ test("the reply is what an ACP agent said last, without the notes between its to
   for (const [name, stretches, expected] of [
     ["notes, then the reply", ["Reading.", "One failed.", "Fixed: all three pass."], "Fixed: all three pass."],
     ["a reply before the last tool call", ["Reading.", "Fixed: all three pass.", ""], "Fixed: all three pass."],
-    ["a short note after the report", ["Reading.", "Fixed: all three pass.", "Done."], "Reading.\n\nFixed: all three pass.\n\nDone."],
+    ["a reply shorter than the notes", ["Reading.", "Fixed: all three pass.", "Done."], "Done."],
   ]) {
     const adapter = new AcpEventAdapter(() => {}, { job: { id: "job-1" } });
     adapter.bindSession("session-1");
