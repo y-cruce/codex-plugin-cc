@@ -308,7 +308,7 @@ test("agy resumes commands and native schedules in the same turn and times out i
   for (const [options, prompts, loads, finalText] of [
     [{ daemon: true }, 1, 0, null],
     [{ initialReply: "Waiting for npm test" }, 1, 0, "Full result"],
-    [{ schedule: true }, 1, 0, "Checking…\nFull result"],
+    [{ schedule: true }, 1, 0, "\nFull result"],
     [{ schedule: true, idle: true }, 1, 0, null]
   ]) {
     const h = backgroundPort(options);

@@ -86,6 +86,28 @@ test("an ACP tool row names the command it runs", async () => {
   }
 });
 
+test("the reply is what an ACP agent said last, without the notes between its tool calls", async () => {
+  for (const [name, stretches, expected] of [
+    ["notes, then the reply", ["Reading.", "One failed.", "Fixed: all three pass."], "Fixed: all three pass."],
+    ["a reply before the last tool call", ["Reading.", "Fixed: all three pass.", ""], "Fixed: all three pass."],
+    ["a short note after the report", ["Reading.", "Fixed: all three pass.", "Done."], "Reading.\n\nFixed: all three pass.\n\nDone."],
+  ]) {
+    const adapter = new AcpEventAdapter(() => {}, { job: { id: "job-1" } });
+    adapter.bindSession("session-1");
+    await adapter.startTurn("turn-1", []);
+    const accept = (update) => adapter.accept({ sessionId: "session-1", update });
+    for (const [index, stretch] of stretches.entries()) {
+      if (index) await accept({ sessionUpdate: "tool_call", toolCallId: `tool-${index}`, title: "node --test", kind: "execute", status: "completed" });
+      // Agents stream a reply in pieces and put no id on them.
+      for (const text of stretch.match(/.{1,4}/g) ?? []) await accept({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+    }
+    const { finalMessages } = await adapter.completeTurn({ stopReason: "end_turn" });
+    const reply = finalMessages.findLast((message) => message.role === "assistant");
+    assert.equal(reply.text, expected, name);
+    assert.equal(reply.content.map((block) => block.text).join(""), expected, name);
+  }
+});
+
 test("an ACP sub-agent is reported as a sub-agent, not as a tool called Agent", async () => {
   // Qoder runs a sub-agent through a tool call named "Agent" whose input names
   // the agent and what it was asked for. Routed as a tool, the row read "Agent"

@@ -13,6 +13,20 @@ function textFor(blocks) {
   return text || null;
 }
 
+// An agent that puts no id on its messages has everything it says in a turn
+// arrive as one, the notes between its tool calls run together with the reply.
+// The reply is what it says last -- unless an earlier stretch is longer, a
+// report followed by a closing word, and then all of it is kept, in paragraphs.
+function replyIn({ content, breaks = [] }) {
+  const edges = [0, ...breaks, content.length];
+  const stretches = edges.slice(1).map((end, index) => content.slice(edges[index], end))
+    .filter((blocks) => blocks.some((block) => block.type !== "text" || block.text.trim()));
+  if (stretches.length < 2) return stretches[0] ?? content;
+  const lengths = stretches.map((blocks) => textFor(blocks)?.trim().length ?? 0);
+  if (lengths.at(-1) >= Math.max(...lengths)) return stretches.at(-1);
+  return stretches.flatMap((blocks, index) => index ? [{ type: "text", text: "\n\n" }, ...blocks] : blocks);
+}
+
 function fileChangeFromDiff(diff) {
   const kind = diff.oldText == null ? "add" : diff.newText === "" ? "delete" : "update";
   return { path: diff.path, kind, additions: null, deletions: null, oldText: diff.oldText ?? null, newText: diff.newText };
@@ -428,7 +442,7 @@ export class AcpEventAdapter {
     const previous = this.currentMessages.get(role);
     if (previous && previous !== messageId) await this.flushMessage(role);
     if (!this.messages.has(messageId)) {
-      this.messages.set(messageId, { role, content: [] });
+      this.messages.set(messageId, { role, content: [], ...(update.messageId == null ? { breaks: [] } : {}) });
       this.currentMessages.set(role, messageId);
       await this.emit(role === "reasoning" ? "reasoning.started" : "message.started",
         role === "reasoning" ? { summaryIndex: null } : { role }, { messageId }, notification);
@@ -455,6 +469,8 @@ export class AcpEventAdapter {
   }
 
   async toolUpdate(notification, created) {
+    const speaking = this.messages.get(this.currentMessages.get("assistant"));
+    if (created) speaking?.breaks?.push(speaking.content.length);
     const tool = this.mergeTool(notification.update);
     const identity = { toolCallId: String(tool.toolCallId) };
     const terminal = TERMINAL_TOOL_STATUSES.has(tool.status);
@@ -661,12 +677,10 @@ export class AcpEventAdapter {
       }
       this.swarmMembers.clear();
     }
-    const finalMessages = [...this.messages.entries()].map(([messageId, message]) => ({
-      messageId,
-      role: message.role,
-      content: structuredClone(message.content),
-      text: textFor(message.content)
-    }));
+    const finalMessages = [...this.messages.entries()].map(([messageId, message]) => {
+      const content = structuredClone(replyIn(message));
+      return { messageId, role: message.role, content, text: textFor(content) };
+    });
     if (status === "completed" && options.lastPushedAssistantId) {
       const lastAssistant = finalMessages.findLast((message) => message.role === "assistant");
       if (lastAssistant && lastAssistant.messageId === options.lastPushedAssistantId && lastAssistant.text) {
