@@ -354,6 +354,12 @@ test("pane rendering uses the cached clock without I/O", async () => {
   assert.match(await pane.render(), /Alpha task/);
 });
 
+test("an open pane starts a reloaded instance that got no interactive session.start", async () => {
+  const pane = await paneHarness(new Map(), undefined, "session", { isInteractive: false });
+  assert.doesNotMatch(await pane.render(), /Alpha task/);
+  await waitFor(async () => (await pane.render()).includes("Alpha task"), "the pane rows after a render-started bootstrap", 2000);
+});
+
 test("store lock refusals do not interrupt pane controls and pending choices are retried", async () => {
   let locked = false;
   const pane = await paneHarness(new Map(), undefined, "session", { storeWrite: () => {
@@ -495,7 +501,7 @@ test("the pane reports completion once when the last job finishes before the Mon
   await pane.prompt(expiry, async () => assert.fail("Monitor expiry reached the director"));
   await pane.tick();
   assert.equal(calls.length, 1);
-  assert.deepEqual(submitted, ["Codex tasks\nAlpha task · job.completed: done"]);
+  assert.deepEqual(submitted, ["Alpha task · job.completed: done"]);
 });
 
 test("an unreadable Monitor process only re-arms on an ending notice or at the cap", async (t) => {
@@ -2499,7 +2505,7 @@ test("mod-native async push delivers a completion queued by both pane reconcilia
       await waitFor(() => wasDelivered(event) && director.inFlight.size === 0, "completion accepted", 2000);
       await pane.tick();
 
-      assert.deepEqual(submitted, directorAgentId ? [] : [{ text: `Codex tasks\n${event.text}`, wait: false }]);
+      assert.deepEqual(submitted, directorAgentId ? [] : [{ text: event.text, wait: false }]);
       assert.deepEqual(forwarded, directorAgentId ? [{ to: { agentId: directorAgentId },
         text: `Codex event job=${event.jobId} cwd=${event.cwd} eventId=${event.eventId}\n${event.text}` }] : []);
       assert.deepEqual(reserved, [[undefined, event.eventId]], "both queue entries were consumed by the first flush");

@@ -1450,7 +1450,7 @@ async function flushPush($: EngineInterface, state: State, epoch: number): Promi
       const batch = eligible.slice(0, 6)
       const batchSet = new Set(batch)
       const submit = async (selected: typeof batch) => {
-        const text = `Codex tasks\n${selected.map(line => line.text).join('\n')}`
+        const text = selected.map(line => line.text).join('\n')
         try {
           return !(await $.prompt.submit(state.modPush ? { text, wait: false } : { text })).drop
         } catch (error) {
@@ -2070,6 +2070,11 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
   })
   on('ui.render', { component: 'Pane' }, ($, e, next) => {
     if (e.requestId !== PANE) return next(e)
+    // A plugin reload gives the open pane a fresh instance; Desktop may never
+    // send it an interactive session.start, so drawing the pane starts it.
+    if (!state.script && !state.replaced && !state.booting && !state.startError) {
+      $.clock.after(0, () => { void bootstrap($, state, push) })
+    }
     // An unasked pane waiting for room may now be placed after a resize.
     state.opened = true
     state.shown = true
