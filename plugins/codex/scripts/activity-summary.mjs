@@ -29,7 +29,7 @@ export async function summarizeActivity(input, options = {}) {
     directory = await fs.mkdtemp(path.join(os.tmpdir(), "codex-activity-summary-"));
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/proxy/i.test(key)));
     Object.assign(env, { NO_PROXY: "*", no_proxy: "*" });
-    child = spawn(options.command ?? "qoder", options.args ?? QODER_ARGS, {
+    child = spawn(options.command ?? "qodercli", options.args ?? QODER_ARGS, {
       cwd: directory, env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true
     });
     exited = new Promise((resolve) => {

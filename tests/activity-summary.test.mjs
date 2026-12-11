@@ -14,7 +14,7 @@ const INPUT = { task: "验证任务面板", notes: "读取面板代码\n运行�
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "activity-summary-test-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const command = path.join(directory, "qoder");
+  const command = path.join(directory, "qodercli");
   const recording = path.join(directory, "record.json");
   fs.writeFileSync(command, `#!${process.execPath}
 const fs = require("node:fs");
