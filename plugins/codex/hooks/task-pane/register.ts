@@ -143,7 +143,7 @@ type State = {
   desktopTop: { task: string; row: number } | null
   desktopEnding: number
   desktopProbing: boolean
-  desktopNeedsProbe: boolean
+  desktopEndDeferred: boolean
   paneFocused: boolean
   paneColumns: number
   paneRows: number
@@ -1765,8 +1765,8 @@ async function probeDesktopTop($: EngineInterface, state: State) {
     // Key may not be in Desktop's `keyed` list until the padded tree paints.
   } finally {
     state.desktopProbing = false
-    if (state.epoch === epoch && !state.replaced && !state.leaving && state.toEnd) {
-      state.toEnd = false
+    if (state.epoch === epoch && !state.replaced && !state.leaving && state.desktopEndDeferred) {
+      state.desktopEndDeferred = false
       scrollDesktopEnd($, state)
     }
   }
@@ -1799,7 +1799,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     liveRoots: new Set<string>(), channel: '', channelOn: false, director, midTurnSubmit: false, modPush: false, channelHold: false, hold: null, goal: false,
     instance: Math.random().toString(36).slice(2), replaced: false, timers: [],
     summaries, activities: activityState(), activitySaved: '{}', listedAt: 0,
-    desktop: false, desktopBucket: null, desktopFrozen: null, desktopMeasured: null, desktopTop: null, desktopEnding: 0, desktopProbing: false, desktopNeedsProbe: false, paneFocused: false, paneColumns: 100, paneRows: 12, drafts: new Map(), seeds: new Map(), inputRevs: new Map(), inputRows: new Map(), sending: new Map(), notices: new Map(),
+    desktop: false, desktopBucket: null, desktopFrozen: null, desktopMeasured: null, desktopTop: null, desktopEnding: 0, desktopProbing: false, desktopEndDeferred: false, paneFocused: false, paneColumns: 100, paneRows: 12, drafts: new Map(), seeds: new Map(), inputRevs: new Map(), inputRows: new Map(), sending: new Map(), notices: new Map(),
   }
 
   on('session.start', async ($, e, next) => {
@@ -2089,11 +2089,15 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
           if (realRows <= e.bodyRows + 1) {
             state.desktopBucket = null
             state.desktopTop = null
+            state.desktopMeasured = { task: shownId, rows: e.contentRows }
+            state.desktopEndDeferred = false
             state.toEnd = true
             $.ui.invalidate('ui.render')
           } else if (topRow > step + Math.ceil(step / 2)) {
             state.desktopBucket = { task: shownId, rows: realRows + step }
             state.desktopTop = null
+            state.desktopMeasured = { task: shownId, rows: e.contentRows }
+            state.desktopEndDeferred = false
             state.toEnd = true
             $.ui.invalidate('ui.render')
           }
@@ -2116,7 +2120,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
       const effectiveOffset = clampedOffset ?? e.offset
       // Desktop rounds the offset but rounds the tree's rows up, so its end can read a row short.
       if (e.origin.kind === 'person') state.pinned = effectiveOffset + 1 >= e.contentRows - e.bodyRows
-      if (state.desktopMeasured?.task !== shownId) state.desktopMeasured = { task: shownId, rows: e.contentRows }
+      if (state.desktopMeasured?.task !== shownId || e.contentRows <= e.bodyRows + 1) state.desktopMeasured = { task: shownId, rows: e.contentRows }
       let redraw = false
       if (wasPinned && !state.pinned && shown && shownId && active) {
         state.desktopFrozen = { task: shownId, view: shown }
@@ -2176,7 +2180,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
         state.desktopFrozen = null
         state.desktopMeasured = null
         state.desktopTop = null
-        state.desktopNeedsProbe = false
+        state.desktopEndDeferred = false
         state.pinned = true
       }
       // A thread is switched to in order to see what it is doing now, and its
@@ -2189,7 +2193,6 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
       isOpen: (key: string) => state.expanded.has(foldId(key)),
       toggle: (key: string) => {
         if (!state.expanded.delete(foldId(key))) state.expanded.add(foldId(key))
-        if (desktop && state.desktopBucket) state.desktopNeedsProbe = true
         $.ui.invalidate('ui.render')
       },
     }
@@ -2256,12 +2259,11 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
       state.desktopFrozen = null
       state.desktopMeasured = null
       state.desktopTop = null
-      state.desktopNeedsProbe = false
+      state.desktopEndDeferred = false
     } else {
       if (state.desktopBucket && (state.desktopBucket.task !== shownId || state.desktopBucket.rows <= paneRows || (state.pinned && (!active || paneRows > prevPaneRows)))) {
         state.desktopBucket = null
         state.desktopTop = null
-        state.desktopNeedsProbe = false
       }
       if (state.desktopFrozen && (state.desktopFrozen.task !== shownId || state.pinned)) {
         state.desktopFrozen = null
@@ -2289,21 +2291,18 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     // window. `end` keeps up with a tree that grows until something else moves
     // the window, and the reader moving it is what clears the pin.
     if (state.toEnd || state.pinned) {
+      state.toEnd = false
       if (desktop && state.desktopProbing) {
-        state.toEnd = true
-      } else {
-        state.toEnd = false
+        state.desktopEndDeferred = true
+      } else if (desktop) {
+        state.desktopEndDeferred = false
         // Sent from here, not from the press: invalidate only asks for a redraw,
         // so a move made there would land on the trace being replaced.
-        if (desktop) {
-          state.desktopNeedsProbe = false
-          scrollDesktopEnd($, state)
-        } else {
-          void $.ui.scroll({ in: PANE, to: 'end' }).catch(() => {})
-        }
+        scrollDesktopEnd($, state)
+      } else {
+        void $.ui.scroll({ in: PANE, to: 'end' }).catch(() => {})
       }
-    } else if (desktop && state.desktopBucket && state.desktopNeedsProbe) {
-      state.desktopNeedsProbe = false
+    } else if (desktop && state.desktopBucket) {
       $.clock.after(0, () => { void probeDesktopTop($, state) })
     }
     return tree
