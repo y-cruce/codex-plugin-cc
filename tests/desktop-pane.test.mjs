@@ -192,14 +192,19 @@ test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered ca
   assert.ok(sendBtn);
   assert.equal(sendBtn.props.label, "↑");
 
-  // Status row sits at the end of traceBox with action priority: compacting > thinking > activitySummary > Working.
+  // Status row sits at the end of traceBox with action priority: compacting > waiting-for-answer > activitySummary > thinking > Working.
   assert.match(textOf(traceBox.children.at(-1)), /Running regression tests.*48k\/200k/);
-  const compactTree = desktopPaneBody(ui, { threads: [sampleView({ compactingSince: "2026-12-10T01:01:00Z", thinkingSince: "2026-12-10T01:01:10Z" })], now, selected: "rec-1", onSelect: () => {} });
-  assert.match(textOf(compactTree.children[0].children.at(-1)), /Compacting context/);
-  const thinkTree = desktopPaneBody(ui, { threads: [sampleView({ thinkingSince: "2026-12-10T01:01:10Z" })], now, selected: "rec-1", onSelect: () => {} });
-  assert.match(textOf(thinkTree.children[0].children.at(-1)), /Thinking/);
-  const workingTree = desktopPaneBody(ui, { threads: [sampleView({ activitySummary: undefined })], now, selected: "rec-1", onSelect: () => {} });
-  assert.match(textOf(workingTree.children[0].children.at(-1)), /Working/);
+  const statusCases = [
+    [{ compactingSince: "2026-12-10T01:01:00Z", thinkingSince: "2026-12-10T01:01:10Z", activitySummary: "Summarizing" }, /Compacting context/],
+    [{ status: "waiting-for-answer", thinkingSince: "2026-12-10T01:01:10Z", activitySummary: "Summarizing" }, /Waiting for answer/],
+    [{ thinkingSince: "2026-12-10T01:01:10Z", activitySummary: "正在汇总三路调查结果并核对证据" }, /正在汇总三路调查结果并核对证据/],
+    [{ thinkingSince: "2026-12-10T01:01:10Z", activitySummary: undefined }, /Thinking/],
+    [{ thinkingSince: null, activitySummary: undefined }, /Working/],
+  ];
+  for (const [patch, expected] of statusCases) {
+    const statusTree = desktopPaneBody(ui, { threads: [sampleView(patch)], now, selected: "rec-1", onSelect: () => {} });
+    assert.match(textOf(statusTree.children[0].children.at(-1)), expected);
+  }
 
   // Task list puts dot + name + status inside the Button; only waiting/failed status words carry color.
   const taskBtns = collect(footerBox, (n) => n.type === "Button" && n.props.key?.startsWith("codex_tab_"));
@@ -241,13 +246,16 @@ test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered ca
   assert.equal(doneInput.props.rows, 2);
   assert.equal(doneInput.props.placeholder, "Start a new round in this thread…");
 
-  // Bucketed minRows pads root height and bottom-aligns trace; frozen holds trace/plan while status & composer stay live.
+  // Bucketed minRows wraps the 1-screen inner viewport at the bottom so trace stays top-aligned inside the viewport; frozen holds trace/plan while status & composer stay live.
   const bucketed = desktopPaneBody(ui, { threads: [done], now, rows: 28, minRows: 64, frozen: running, selected: "rec-1", onSelect: () => {}, composer });
   assert.equal(bucketed.props.minHeight, 64);
-  assert.equal(bucketed.children[0].props.justifyContent, "flex-end");
-  assert.equal(bucketed.children[0].props.minWidth, undefined);
-  assert.match(textOf(bucketed.children[0]), /Running regression tests|Plan/);
-  assert.match(textOf(bucketed.children[0].children.at(-1)), /Completed/);
+  assert.equal(bucketed.props.justifyContent, "flex-end");
+  const innerViewport = bucketed.children[0];
+  assert.equal(innerViewport.props.minHeight, 28);
+  assert.equal(innerViewport.children[0].props.justifyContent, undefined);
+  assert.equal(innerViewport.children[0].props.minWidth, undefined);
+  assert.match(textOf(innerViewport.children[0]), /Running regression tests|Plan/);
+  assert.match(textOf(innerViewport.children[0].children.at(-1)), /Completed/);
   assert.equal(collect(bucketed, (n) => n.type === "Input")[0].props.placeholder, "Start a new round in this thread…");
   assert.equal(tree.children[0].props.justifyContent, undefined);
 });
@@ -262,6 +270,7 @@ test("registerTaskPane routes e.surface === 'desktop' to desktopPaneBody with ro
   const ui = fakeUi();
   let invalidations = 0;
   const $ = {
+    clock: { after: () => {} },
     ui: {
       resolve: () => ui,
       invalidate: () => { invalidations += 1; },

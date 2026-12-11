@@ -276,15 +276,18 @@ function statusRow(ui: DesktopPaneUI, data: LiveView, now: number, keepWhenOver 
   const thinking = !over && !compacting && Boolean(data.thinkingSince)
   const stalled = data.status === 'running' && data.tail.length && !thinking && !compacting ? now - Date.parse(data.tail.at(-1)!.at) : 0
   const word = statusWord(data.status)
+  const summary = data.activitySummary?.trim()
   const action = over
     ? word[0]!.toUpperCase() + word.slice(1)
     : compacting
       ? 'Compacting context'
-      : thinking
-        ? 'Thinking'
-        : data.status === 'waiting-for-answer'
-          ? 'Waiting for answer'
-          : data.activitySummary || 'Working'
+      : data.status === 'waiting-for-answer'
+        ? 'Waiting for answer'
+        : summary
+          ? summary
+          : thinking
+            ? 'Thinking'
+            : 'Working'
   const endMs = over ? Date.parse(current?.endedAt ?? data.endedAt ?? '') : now
   const metrics = [
     elapsed(startedAt, Number.isFinite(endMs) ? endMs : now),
@@ -645,22 +648,25 @@ export function desktopPaneBody(ui: DesktopPaneUI, model: DesktopPaneModel) {
   const list = taskList(ui, model.threads, focusedId, model.onSelect)
   const composerBlock = model.composer ? desktopComposer(ui, model.composer, active) : []
 
-  const visibleRows = model.rows ?? 0
-  const padded = Boolean(model.minRows && model.minRows > visibleRows)
-
-  return Box({
+  const inner = Box({
     ...frameProps,
-    ...(padded ? { minHeight: model.minRows } : {}),
     gap: 'lg',
     children: [
-      Box({
-        flexDirection: 'column',
-        flexGrow: 1,
-        ...(padded ? { justifyContent: 'flex-end' as const } : {}),
-        gap: 'md',
-        children: [...trace, ...plan, ...status],
-      }),
+      Box({ flexDirection: 'column', flexGrow: 1, gap: 'md', children: [...trace, ...plan, ...status] }),
       Box({ flexDirection: 'column', flexShrink: 0, gap: 'md', children: [list, ...composerBlock] }),
     ],
+  })
+
+  const visibleRows = model.rows ?? 0
+  if (!model.minRows || model.minRows <= visibleRows) return inner
+  // Hold the 1-screen inner viewport at the foot of the padded bucket so trace
+  // stays top-aligned inside the visible window even if content shrinks below
+  // one screen, while overflowing content still grows upward without jitter.
+  return Box({
+    flexDirection: 'column',
+    ...(backgroundColor ? { backgroundColor } : {}),
+    minHeight: model.minRows,
+    justifyContent: 'flex-end',
+    children: [inner],
   })
 }

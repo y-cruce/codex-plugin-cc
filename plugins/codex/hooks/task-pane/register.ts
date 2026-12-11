@@ -2056,7 +2056,9 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
         state.toEnd = true
         redraw = true
       }
-      if (state.pinned && e.contentRows > e.bodyRows && e.contentRows !== state.desktopMeasured!.rows && shownId && active) {
+      // Tolerate +1 row ceiling rounding on bodyRows too so a 1-screen task
+      // (minHeight: bodyRows rounded up to bodyRows + 1) never allocates a bucket.
+      if (state.pinned && e.contentRows > e.bodyRows + 1 && e.contentRows !== state.desktopMeasured!.rows && shownId && active) {
         const currentRows = state.desktopBucket?.task === shownId ? state.desktopBucket.rows : 0
         if (currentRows === 0 || e.contentRows > currentRows + 1) {
           state.desktopBucket = { task: shownId, rows: e.contentRows + Math.max(e.bodyRows, 20) }
@@ -2100,6 +2102,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
       if (desktop) {
         state.desktopBucket = null
         state.desktopFrozen = null
+        state.desktopMeasured = null
         state.pinned = true
       }
       // A thread is switched to in order to see what it is doing now, and its
@@ -2118,6 +2121,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     const ui = $.ui.resolve(e)
     const paneColumns = Math.max(20, e.props.bodyColumns)
     const paneRows = Math.max(6, e.props.scroll?.bodyRows ?? 12)
+    const prevPaneRows = state.paneRows
     state.paneColumns = paneColumns
     state.paneRows = paneRows
     const fieldKey = shownId ? inputKey(state, shownId) : ''
@@ -2175,8 +2179,9 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     if (!desktop || !shownId) {
       state.desktopBucket = null
       state.desktopFrozen = null
+      state.desktopMeasured = null
     } else {
-      if (state.desktopBucket && (state.desktopBucket.task !== shownId || state.desktopBucket.rows <= paneRows || (state.pinned && !active))) {
+      if (state.desktopBucket && (state.desktopBucket.task !== shownId || state.desktopBucket.rows <= paneRows || (state.pinned && (!active || paneRows > prevPaneRows)))) {
         state.desktopBucket = null
       }
       if (state.desktopFrozen && (state.desktopFrozen.task !== shownId || state.pinned)) {

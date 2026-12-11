@@ -2820,16 +2820,31 @@ test("desktop pane buckets overflowing content, freezes trace while scrolled up,
 
   // Overflow beyond one screen allocates a bucket (+bodyRows); <= bucket + 1 passes through, > bucket + 1 bumps.
   const invBefore = pane.invalidations.length;
-  // The first rows reported for a task still measure the tree drawn before it.
+  // The first rows reported for a task still measure the tree drawn before it,
+  // and +1 row ceiling rounding on a 1-screen task (29 for bodyRows=28) must not allocate a bucket.
   await pane.scroll(472, 28, 500, "plugin");
   await pane.scroll(472, 28, 500, "plugin");
+  await pane.scroll(0, 28, 29, "plugin");
   assert.equal(pane.invalidations.length, invBefore);
+  assert.equal((await renderDesktop()).minHeight, 28);
   await pane.scroll(8, 28, 36, "plugin");
   assert.equal(pane.invalidations.length, invBefore + 1);
   const r1 = await renderDesktop();
   assert.equal(r1.minHeight, 64);
-  assert.equal(r1.children[0].justifyContent, "flex-end");
-  assert.equal(r1.children[0].minWidth, undefined);
+  assert.equal(r1.justifyContent, "flex-end");
+  assert.equal(r1.children[0].minHeight, 28);
+  assert.equal(r1.children[0].children[0].justifyContent, undefined);
+  assert.equal(r1.children[0].children[0].minWidth, undefined);
+
+  // Growing the pane taller while pinned drops any oversized bucket.
+  const taller = await pane.renderTree({ isFocused: false, scroll: { bodyRows: 36, offset: 0 } }, "desktop");
+  assert.equal(taller.minHeight, 36);
+  assert.equal(taller.justifyContent, undefined);
+
+  // Restore bodyRows=28 and re-allocate bucket to continue the remaining assertions.
+  await renderDesktop();
+  await pane.scroll(8, 28, 36, "plugin");
+  assert.equal((await renderDesktop()).minHeight, 64);
 
   const invAfterAlloc = pane.invalidations.length;
   await pane.scroll(37, 28, 65, "plugin");
