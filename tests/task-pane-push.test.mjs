@@ -168,7 +168,7 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
     ...(options.submit && { prompt: { submit: options.submit } }),
     ui: { panes: async () => options.panes ?? [], open: async (request) => { if (options.open) await options.open(); opened.push(request); return request.focus ? options.focusResult ?? { isPlaced: true } : openResult; }, close: async () => {}, invalidate: (event) => { invalidations.push(event); }, log: (text, options) => (options?.to === "debug" ? debugLogs : logs).push(text), toast: (text) => toasts.push(text),
       notify: async (text) => { notices.push(text); if (options.notify) return options.notify(); return { isSent: true, channel: "terminal_bell" }; },
-      focus: async (request) => { focusCalls.push(request); return {}; }, scroll: async (request) => { scrollCalls.push(request); }, resolve: () => Object.fromEntries(["Box", "Text", "Code", "Markdown", "Button", "Input"].map((key) => [key, element(key)])) },
+      focus: async (request) => { focusCalls.push(request); return {}; }, scroll: async (request) => { scrollCalls.push(request); return options.onScroll ? options.onScroll(request, (offset, bodyRows, contentRows) => hooks.get("ui.scroll:")(engine, { requestId: "codex_tasks", offset, bodyRows, contentRows, origin: { kind: "plugin", name: "codex" } }, async (event) => ({ ...event, moved: true }))) : {}; }, resolve: () => Object.fromEntries(["Box", "Text", "Code", "Markdown", "Button", "Input"].map((key) => [key, element(key)])) },
   };
   registerTaskPane((event, matcher, callback) => hooks.set(`${event}:${matcher?.component ?? ""}`, callback ?? matcher), new Set(), undefined, options.push ?? false,
     options.tools, options.director, undefined, options.activitySummaries ?? false);
@@ -2912,4 +2912,53 @@ test("desktop pane buckets overflowing content, freezes trace while scrolled up,
   assert.equal(doneAtBottom.minHeight, 28);
   assert.equal(doneAtBottom.children[0].justifyContent, undefined);
   assert.match(JSON.stringify(doneAtBottom), /final-msg/);
+});
+
+test("desktop pane probes top anchor to clamp scroll-up at Brief top and shrink excess bucket headroom while pinned", async () => {
+  let currentContentRows = 64;
+  let currentTopRow = 28;
+  const probeResults = [];
+  const pane = await paneHarness(new Map(), { isPlaced: true }, "session", {
+    watch: false,
+    onScroll: async (request, dispatch) => {
+      if (typeof request.to === "object" && request.to?.key === "codex_desktop_top") {
+        const res = await dispatch(currentTopRow, 28, currentContentRows);
+        probeResults.push(res);
+      }
+      return {};
+    },
+  });
+  const renderDesktop = () => pane.renderTree({ isFocused: false, scroll: { bodyRows: 28, offset: 0 } }, "desktop");
+  const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
+
+  // Enter bucketed mode (minHeight = 64 for 36-row running task).
+  await renderDesktop();
+  await pane.scroll(0, 28, 28, "plugin");
+  await pane.scroll(8, 28, 36, "plugin");
+  assert.equal((await renderDesktop()).minHeight, 64);
+  await flush();
+  assert.equal(probeResults.length, 1);
+  assert.equal(probeResults[0].moved, undefined, "silent probe must not call next() or move viewport");
+
+  // Person scrolling up into the blank area above Brief (offset < 28) is clamped to Brief top (28).
+  const clamped = await pane.scroll(5, 28, 64, "person");
+  assert.equal(clamped.offset, 28);
+  // Scrolling within real content (offset >= 28) passes through untouched.
+  const within = await pane.scroll(32, 28, 64, "person");
+  assert.equal(within.offset, 32);
+
+  // Return to bottom (pinned); simulate excess blank (46 rows above Brief out of 90 rows -> real content = 44 rows).
+  await pane.scroll(36, 28, 64, "person");
+  await pane.scroll(38, 28, 66, "plugin");
+  assert.equal((await renderDesktop()).minHeight, 94);
+  currentContentRows = 94;
+  currentTopRow = 50; // > 28 + 14 hysteresis -> should shrink to 44 + 28 = 72
+  await flush();
+  assert.equal((await renderDesktop()).minHeight, 72);
+
+  // If content shrinks back into one screen (realRows = 28 <= 29), bucket is dropped while pinned.
+  currentContentRows = 72;
+  currentTopRow = 44; // realRows = 28
+  await flush();
+  assert.equal((await renderDesktop()).minHeight, 28);
 });
