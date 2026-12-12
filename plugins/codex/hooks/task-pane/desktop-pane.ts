@@ -53,8 +53,6 @@ export type DesktopPaneModel = {
   composer?: DesktopComposer
 }
 
-export const DESKTOP_TOP_KEY = 'codex_desktop_top'
-
 const TAIL = 200
 const CARD_MAX_LINES = 6
 const CARD_MAX_CHARS = 420
@@ -614,7 +612,7 @@ function desktopComposer(ui: Pick<DesktopPaneUI, 'Box' | 'Text' | 'Button'>, com
 }
 
 export function desktopPaneBody(ui: DesktopPaneUI, model: DesktopPaneModel) {
-  const { Box, Text, Button } = ui
+  const { Box, Text } = ui
   const trimmedBackground = model.background?.trim()
   const backgroundColor = trimmedBackground && trimmedBackground !== 'transparent' ? trimmedBackground : undefined
   const frameProps = {
@@ -650,33 +648,17 @@ export function desktopPaneBody(ui: DesktopPaneUI, model: DesktopPaneModel) {
   const list = taskList(ui, model.threads, focusedId, model.onSelect)
   const composerBlock = model.composer ? desktopComposer(ui, model.composer, active) : []
 
-  const visibleRows = model.rows ?? 0
-  const padded = Boolean(model.minRows && model.minRows > visibleRows)
-  // Desktop's eq() measures only [data-press-key] buttons into `keyed`. Placing
-  // a zero-height clipped anchor button at the top of the trace lets register.ts
-  // probe the exact row where real content begins without visual footprint.
-  const topAnchor = padded
-    ? [Box({
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        width: 1,
-        height: 0,
-        overflow: 'hidden',
-        children: [Button({ key: DESKTOP_TOP_KEY, plain: true, label: '', onPress: () => {} })],
-      })]
-    : []
-
   const inner = Box({
     ...frameProps,
     gap: 'lg',
     children: [
-      Box({ flexDirection: 'column', flexGrow: 1, gap: 'md', children: [...topAnchor, ...trace, ...plan, ...status] }),
+      Box({ flexDirection: 'column', flexGrow: 1, gap: 'md', children: [...trace, ...plan, ...status] }),
       Box({ flexDirection: 'column', flexShrink: 0, gap: 'md', children: [list, ...composerBlock] }),
     ],
   })
 
-  if (!padded) return inner
+  const visibleRows = model.rows ?? 0
+  if (!model.minRows || model.minRows <= visibleRows) return inner
   // Hold the 1-screen inner viewport at the foot of the padded bucket so trace
   // stays top-aligned inside the visible window even if content shrinks below
   // one screen, while overflowing content still grows upward without jitter.

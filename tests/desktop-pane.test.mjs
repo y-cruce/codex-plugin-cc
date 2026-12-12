@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { DESKTOP_TOP_KEY, desktopPaneBody, formatAnswer, formatQuestion } from "../plugins/codex/hooks/task-pane/desktop-pane.ts";
+import { desktopPaneBody, formatAnswer, formatQuestion } from "../plugins/codex/hooks/task-pane/desktop-pane.ts";
 import { registerTaskPane } from "../plugins/codex/hooks/task-pane/register.ts";
 import { PANE_USER_PREFIX } from "../plugins/codex/hooks/live-tool-row/view.ts";
 
@@ -246,7 +246,7 @@ test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered ca
   assert.equal(doneInput.props.rows, 2);
   assert.equal(doneInput.props.placeholder, "Start a new round in this thread…");
 
-  // Bucketed minRows wraps the 1-screen inner viewport at the bottom with a hidden top anchor button; frozen holds trace/plan while status & composer stay live.
+  // Bucketed minRows wraps the 1-screen inner viewport at the bottom so trace stays top-aligned inside the viewport; frozen holds trace/plan while status & composer stay live.
   const bucketed = desktopPaneBody(ui, { threads: [done], now, rows: 28, minRows: 64, frozen: running, selected: "rec-1", onSelect: () => {}, composer });
   assert.equal(bucketed.props.minHeight, 64);
   assert.equal(bucketed.props.justifyContent, "flex-end");
@@ -254,12 +254,6 @@ test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered ca
   assert.equal(innerViewport.props.minHeight, 28);
   assert.equal(innerViewport.children[0].props.justifyContent, undefined);
   assert.equal(innerViewport.children[0].props.minWidth, undefined);
-  const topAnchorBox = innerViewport.children[0].children[0];
-  assert.equal(topAnchorBox.props.position, "absolute");
-  assert.equal(topAnchorBox.props.height, 0);
-  assert.equal(topAnchorBox.props.overflow, "hidden");
-  assert.equal(topAnchorBox.children[0].props.key, DESKTOP_TOP_KEY);
-  assert.equal(collect(tree, (n) => n.type === "Button" && n.props.key === DESKTOP_TOP_KEY).length, 0);
   assert.match(textOf(innerViewport.children[0]), /Running regression tests|Plan/);
   assert.match(textOf(innerViewport.children[0].children.at(-1)), /Completed/);
   assert.equal(collect(bucketed, (n) => n.type === "Input")[0].props.placeholder, "Start a new round in this thread…");
