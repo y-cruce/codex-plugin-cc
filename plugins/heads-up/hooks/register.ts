@@ -528,8 +528,8 @@ async function handleMainStep(
 
     try {
       const reply = await engine.model.fork({ prompt: buildProposePrompt(offered, offeredKnown) })
-      if (!reply?.isAnswered) {
-        outcome = UNANSWERED_OUTCOMES[reply?.reason ?? ''] ?? 'api_error'
+      if (reply.isAnswered === false) {
+        outcome = UNANSWERED_OUTCOMES[reply.reason] ?? 'api_error'
       } else {
         const parsed = parseProposal(reply.text)
         if (parsed.kind !== 'line') {
