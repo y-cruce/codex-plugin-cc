@@ -5,13 +5,13 @@
   },
   "metadata": {
     "description": "Fork of openai/codex-plugin-cc with task --thread <id> (openai/codex-plugin-cc#719), used by codex-director.",
-    "version": "1.4.205"
+    "version": "1.4.206"
   },
   "plugins": [
     {
       "name": "codex",
       "description": "Use Codex from Claude Code to review code or delegate tasks.",
-      "version": "1.4.205",
+      "version": "1.4.206",
       "author": {
         "name": "OpenAI"
       },
@@ -20,7 +20,7 @@
     {
       "name": "heads-up",
       "description": "Surface concise, high-signal heads-up notes above the prompt when something important in the session might be missed.",
-      "version": "1.4.205",
+      "version": "1.4.206",
       "author": {
         "name": "y-cruce"
       },

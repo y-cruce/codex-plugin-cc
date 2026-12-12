@@ -1,6 +1,6 @@
 {
   "name": "heads-up",
-  "version": "1.4.205",
+  "version": "1.4.206",
   "description": "Surface concise, high-signal heads-up notes above the prompt when something important in the session might be missed.",
   "author": {
     "name": "y-cruce"
