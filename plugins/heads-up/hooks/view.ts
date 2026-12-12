@@ -82,6 +82,7 @@ function renderLead(ui: AbovePromptUI, tag: NoteTag, surface: string): RenderEle
 
 type ChoiceSpec = {
   key: string
+  hotkey: string
   label: string
   onPress: () => void
   dim?: boolean
@@ -95,6 +96,7 @@ function renderChoice(ui: AbovePromptUI, spec: ChoiceSpec): RenderElement {
     children: [
       Button({
         key: spec.key,
+        hotkey: spec.hotkey,
         label: spec.label,
         ...(spec.dim ? { dimColor: true } : {}),
         ...(spec.role ? { role: spec.role } : {}),
@@ -160,12 +162,13 @@ export function renderOffer(
   }
 
   const choices: ChoiceSpec[] = [
-    { key: 'heads_up_learn_more', label: '了解更多', onPress: handlers.onLearnMore },
-    { key: 'heads_up_known', label: '已经知道', onPress: handlers.onKnown },
+    { key: 'heads_up_learn_more', hotkey: '1', label: '了解更多', onPress: handlers.onLearnMore },
+    { key: 'heads_up_known', hotkey: '2', label: '已经知道', onPress: handlers.onKnown },
   ]
   if (showAbout && handlers.onToggleAbout) {
     choices.push({
       key: 'heads_up_about_toggle',
+      hotkey: '3',
       label: isAboutOpen ? '返回主题' : '这是什么',
       onPress: handlers.onToggleAbout,
       dim: true,
@@ -173,6 +176,7 @@ export function renderOffer(
   }
   choices.push({
     key: 'heads_up_dismiss',
+    hotkey: '0',
     label: '关闭',
     onPress: handlers.onDismiss,
     role: 'dismiss',
@@ -244,9 +248,9 @@ export function renderExplained(
 
   if (handlers !== null) {
     children.push(renderChoicesRow(ui, [
-      { key: 'heads_up_understood', label: '明白了', onPress: handlers.onUnderstood },
-      { key: 'heads_up_chat', label: '在主对话继续聊', onPress: handlers.onChat },
-      { key: 'heads_up_dismiss', label: '关闭', onPress: handlers.onDismiss, role: 'dismiss' },
+      { key: 'heads_up_understood', hotkey: '1', label: '明白了', onPress: handlers.onUnderstood },
+      { key: 'heads_up_chat', hotkey: '2', label: '在主对话继续聊', onPress: handlers.onChat },
+      { key: 'heads_up_dismiss', hotkey: '0', label: '关闭', onPress: handlers.onDismiss, role: 'dismiss' },
     ]))
   }
 
@@ -267,14 +271,20 @@ export function renderAsked(
   const { Box, Text } = ui
   const { isExplained, handlers } = opts
 
+  const hasNotRelevant = !isExplained && Boolean(handlers.onNotRelevant)
   const choices: ChoiceSpec[] = [
-    { key: 'heads_up_helpful', label: '有帮助', onPress: handlers.onHelpful },
+    { key: 'heads_up_helpful', hotkey: '1', label: '有帮助', onPress: handlers.onHelpful },
   ]
-  if (!isExplained && handlers.onNotRelevant) {
-    choices.push({ key: 'heads_up_not_relevant', label: '不相关', onPress: handlers.onNotRelevant })
+  if (hasNotRelevant && handlers.onNotRelevant) {
+    choices.push({ key: 'heads_up_not_relevant', hotkey: '2', label: '不相关', onPress: handlers.onNotRelevant })
   }
-  choices.push({ key: 'heads_up_not_understood', label: '没看懂', onPress: handlers.onNotUnderstood })
-  choices.push({ key: 'heads_up_dismiss', label: '关闭', onPress: handlers.onDismiss, role: 'dismiss' })
+  choices.push({
+    key: 'heads_up_not_understood',
+    hotkey: hasNotRelevant ? '3' : '2',
+    label: '没看懂',
+    onPress: handlers.onNotUnderstood,
+  })
+  choices.push({ key: 'heads_up_dismiss', hotkey: '0', label: '关闭', onPress: handlers.onDismiss, role: 'dismiss' })
 
   return Box({
     marginTop: 1,
@@ -304,6 +314,7 @@ export function renderFailed(ui: AbovePromptUI, onDismiss: () => void): RenderEl
       }),
       renderChoice(ui, {
         key: 'heads_up_failed_ok',
+        hotkey: '0',
         label: '好的',
         onPress: onDismiss,
         role: 'dismiss',

@@ -346,8 +346,9 @@ test("offer instant expand, fallback explain, about toggle, external hiding, and
 
   const offerTree = await h.render();
   const offerButtons = collect(offerTree, (n) => n.type === "Button");
-  assert.deepEqual(offerButtons.map((b) => b.props.label), ["了解更多", "已经知道", "这是什么", "关闭"]);
+  assert.deepEqual(offerButtons.map((b) => [b.props.hotkey, b.props.label]), [["1", "了解更多"], ["2", "已经知道"], ["3", "这是什么"], ["0", "关闭"]]);
   assert.equal(offerButtons[3].props.role, "dismiss");
+  assert.ok(offerButtons.every((b) => b.props.plain === undefined));
   assert.ok(collect(offerTree, (n) => n.type === "Text" && n.props.color === "subtle").length >= 1);
   assert.ok(collect(offerTree, (n) => n.type === "Box" && n.props.width === 60).length === 1); // hover about card
 
@@ -374,7 +375,7 @@ test("offer instant expand, fallback explain, about toggle, external hiding, and
   assert.ok(textOf(explainedTree).includes("**One\\-off cost rises**"));
   assert.ok(collect(explainedTree, (n) => n.type === "Code").length === 1);
   const expButtons = collect(explainedTree, (n) => n.type === "Button");
-  assert.deepEqual(expButtons.map((b) => b.props.label), ["明白了", "在主对话继续聊", "关闭"]);
+  assert.deepEqual(expButtons.map((b) => [b.props.hotkey, b.props.label]), [["1", "明白了"], ["2", "在主对话继续聊"], ["0", "关闭"]]);
   assert.equal(expButtons[2].props.role, "dismiss");
 
   // hasSurvey keeps explained body but hides all buttons.
@@ -411,7 +412,7 @@ test("offer instant expand, fallback explain, about toggle, external hiding, and
   const failedTree = await ext.render();
   assert.ok(textOf(failedTree).includes("没能生成解释"));
   const failedButtons = collect(failedTree, (n) => n.type === "Button");
-  assert.deepEqual(failedButtons.map((b) => b.props.label), ["好的"]);
+  assert.deepEqual(failedButtons.map((b) => [b.props.hotkey, b.props.label]), [["0", "好的"]]);
   assert.equal(failedButtons[0].props.role, "dismiss");
 });
 
@@ -533,8 +534,8 @@ test("asked feedback flow, 20s timeout, and prompt.submit context injection", as
   const askedOffer = await h.render();
   assert.ok(textOf(askedOffer).includes("已关闭。"));
   assert.deepEqual(
-    collect(askedOffer, (n) => n.type === "Button").map((b) => b.props.label),
-    ["有帮助", "不相关", "没看懂", "关闭"],
+    collect(askedOffer, (n) => n.type === "Button").map((b) => [b.props.hotkey, b.props.label]),
+    [["1", "有帮助"], ["2", "不相关"], ["3", "没看懂"], ["0", "关闭"]],
   );
   assert.equal(h.timers[0].ms, ASKED_MS);
   collect(askedOffer, (n) => n.type === "Button" && n.props.label === "有帮助")[0].props.onPress();
@@ -559,8 +560,8 @@ test("asked feedback flow, 20s timeout, and prompt.submit context injection", as
   await flush();
   const askedExp = await h.render();
   assert.deepEqual(
-    collect(askedExp, (n) => n.type === "Button").map((b) => b.props.label),
-    ["有帮助", "没看懂", "关闭"],
+    collect(askedExp, (n) => n.type === "Button").map((b) => [b.props.hotkey, b.props.label]),
+    [["1", "有帮助"], ["2", "没看懂"], ["0", "关闭"]],
   );
   h.timers.at(-1).fn();
   await flush();
