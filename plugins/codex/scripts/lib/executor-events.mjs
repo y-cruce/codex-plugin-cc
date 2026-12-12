@@ -110,7 +110,7 @@ export function assertCanonicalEventDraft(event) {
 
 /** @typedef {import("./executor-events.js").CanonicalIdentity} CanonicalIdentity */
 
-export function createCanonicalEvent({ job, executor = "codex", type, identity = /** @type {Partial<CanonicalIdentity>} */ ({}), occurredAt, receivedAt, timeBasis = "received", payload, source, agent }) {
+export function createCanonicalEvent({ job, executor = "codex", type, identity = /** @type {Partial<CanonicalIdentity>} */ ({}), occurredAt, receivedAt = undefined, timeBasis = "received", payload, source, agent = undefined }) {
   const jobId = job.id ?? job.jobId;
   const received = receivedAt ?? new Date().toISOString();
   const event = {

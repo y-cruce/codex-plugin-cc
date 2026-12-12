@@ -49,6 +49,7 @@ function beginBinding(provisional, allowOverflow = false) {
   return provisional.events.map((event) => structuredClone(event));
 }
 
+/** @returns {never} */
 function resetBinding(provisional, error) {
   provisional.state = provisional.overflowed ? "overflowed" : "open";
   throw error;
@@ -161,7 +162,7 @@ async function writeJobIndex(stateDir, jobId, recordId) {
   await writeJson(file, { schemaVersion: 1, jobId, roundId: jobId, recordId });
 }
 
-export function createProvisionalDispatch({ workspaceRoot, job, executor = {} }) {
+export function createProvisionalDispatch({ workspaceRoot, job, executor = /** @type {{ kind?: string, command?: string, args?: string[] }} */ ({}) }) {
   if (!job?.id) throw new Error("A provisional dispatch requires a job id.");
   const kind = executor.kind ?? job.executor ?? "codex";
   const command = executor.command ?? job.request?.executorCommand ?? null;
