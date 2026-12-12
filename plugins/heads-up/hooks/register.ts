@@ -40,6 +40,7 @@ export const DEBUG_ENV = 'HEADS_UP_DEBUG'
 const RESPOND_BOX_BUSY = '输入框里还有内容。请先发送或清空，然后再试。'
 const RESPOND_BLOCKED = '当前有弹窗未关闭。请先处理或关闭后再试。'
 const RESPOND_NOT_FILLED = '无法把这条提示填入输入框。如果框里有内容，请先发送或清空后再试。'
+const RESPOND_NOT_SENT = '没能把这条提示发到主对话，可以再点一次。'
 
 const UNANSWERED_OUTCOMES: Record<string, string> = {
   'nothing-to-fork': 'none',
@@ -422,9 +423,14 @@ async function respondInMainSession(
       return
     }
 
+    const submitted = await engine.prompt.submit({ text: draftText }).catch(() => undefined)
+    if (submitted === undefined || submitted.drop !== undefined) {
+      engine.ui.toast(RESPOND_NOT_SENT)
+      engine.ui.invalidate('ui.render')
+      return
+    }
     await resetBackoff(engine)
     await markKnownAndClear(engine, sessionId, line)
-    await engine.prompt.submit({ text: draftText }).catch(() => {})
   } catch {
     // Ignore errors in background button callback.
   } finally {
@@ -732,7 +738,8 @@ async function handleRenderAbovePrompt(
       }
       const line = view.line
       const iteration = view.iteration
-      const cards = fitCards(parseExplanation(view.text), props.bodyColumns)
+      const parsedCards = parseExplanation(view.text)
+      const cards = fitCards(parsedCards, props.bodyColumns)
       body = renderExplained(ui, {
         tag,
         line,
@@ -743,7 +750,7 @@ async function handleRenderAbovePrompt(
             void resetBackoff(engine).then(() => markKnownAndClear(engine, sessionId, line))
           }),
           onChat: once(() => {
-            void respondInMainSession(engine, state, sessionId, surface, line, cards, tag)
+            void respondInMainSession(engine, state, sessionId, surface, line, parsedCards, tag)
           }),
           onDismiss: once(() => {
             void resetBackoff(engine).then(() => enterAsked(engine, state, sessionId, line, iteration))

@@ -115,6 +115,7 @@ function createHarness({
       submit: async (opts) => {
         submits.push(opts);
         if (promptSubmitImpl) return promptSubmitImpl(opts);
+        return { text: opts.text };
       },
     },
     clock: {
@@ -468,12 +469,24 @@ test("Chat in main session covers replace, append, command refusal, dialog refus
       expectSubmit: true,
       expectToast: null,
     },
+    {
+      name: "no_composer + dropped submit -> keep note and toast",
+      surface: "desktop",
+      existing: "",
+      fillResult: { isFilled: false, refusal: "no_composer" },
+      submitResult: { drop: "blocked" },
+      expectMode: "replace",
+      expectCleared: false,
+      expectSubmit: true,
+      expectToast: "没能把这条提示发到主对话",
+    },
   ];
 
   for (const tc of cases) {
     const h = createHarness({
       promptReadImpl: () => ({ text: tc.existing }),
       promptFillImpl: () => tc.fillResult,
+      ...(tc.submitResult ? { promptSubmitImpl: () => tc.submitResult } : {}),
       forkImpl: async () => ({
         isAnswered: true,
         text: "learn: Tradeoff note.\ntag: Heads up\nexplain:\n**Title**\nBody detail.",
