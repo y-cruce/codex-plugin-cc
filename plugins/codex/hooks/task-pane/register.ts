@@ -7,7 +7,7 @@ import type { DirectorTools } from '../director-tools/register.ts'
 import { clip } from '../live-tool-row/format.ts'
 import { isOver, PANE_USER_PREFIX } from '../live-tool-row/view.ts'
 import type { LiveView } from '../live-tool-row/view.ts'
-import { desktopPaneBody } from './desktop-pane.ts'
+import { DESKTOP_TOP_KEY, desktopPaneBody } from './desktop-pane.ts'
 import { composerRows, hasActiveRound, paneBody } from './pane.ts'
 import type { PaneView } from './pane.ts'
 import { activityState, activityRequests, activityText, finishActivity } from './activity.ts'
@@ -139,6 +139,9 @@ type State = {
   // The rows first reported for the shown task. Desktop measures a tree only
   // once drawn, so until that changes it is the previous task's height.
   desktopMeasured: { task: string | null; rows: number } | null
+  // Measured top row of real trace content inside the padded bucket (blank rows above Brief).
+  desktopTop: { task: string; row: number } | null
+  desktopProbing: boolean
   paneFocused: boolean
   paneColumns: number
   paneRows: number
@@ -1750,6 +1753,11 @@ function visibleThreads(state: State): PaneView[] {
     })
 }
 
+// Half a screen (clamped 12–20 rows) absorbs streaming bursts without leaving
+// an oversized blank void above Brief; shrink triggers 8 rows past headroom.
+const desktopHeadroom = (bodyRows: number) => Math.max(12, Math.min(20, Math.ceil(bodyRows / 2)))
+const DESKTOP_SHRINK_HYSTERESIS = 8
+
 export function registerTaskPane(on: On, followed: Set<string> = new Set<string>(), background?: string, push = true, tools: DirectorTools = directorTools(), director?: DirectorChannel, relay?: RemoteRelay, summaries = true) {
   const state: State = {
     cwd: '', home: '', tmp: '/tmp', script: '', sessionId: '', key: '', push,
@@ -1764,7 +1772,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     liveRoots: new Set<string>(), channel: '', channelOn: false, director, midTurnSubmit: false, modPush: false, channelHold: false, hold: null, goal: false,
     instance: Math.random().toString(36).slice(2), replaced: false, timers: [],
     summaries, activities: activityState(), activitySaved: '{}', listedAt: 0,
-    desktop: false, desktopBucket: null, desktopFrozen: null, desktopMeasured: null, paneFocused: false, paneColumns: 100, paneRows: 12, drafts: new Map(), seeds: new Map(), inputRevs: new Map(), inputRows: new Map(), sending: new Map(), notices: new Map(),
+    desktop: false, desktopBucket: null, desktopFrozen: null, desktopMeasured: null, desktopTop: null, desktopProbing: false, paneFocused: false, paneColumns: 100, paneRows: 12, drafts: new Map(), seeds: new Map(), inputRevs: new Map(), inputRows: new Map(), sending: new Map(), notices: new Map(),
   }
 
   on('session.start', async ($, e, next) => {
@@ -2039,15 +2047,57 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
   // carries both. The pane rides the end until the reader scrolls off it, and
   // takes it up again where they scroll back down to it.
   on('ui.scroll', { requestId: PANE }, ($, e, next) => {
+    if (state.desktop && e.origin.kind !== 'person' && state.desktopProbing) {
+      state.desktopProbing = false
+      const threads = visibleThreads(state)
+      const shown = threads.find(view => (view.recordId ?? view.jobId) === state.selected) ?? threads[0]
+      const shownId = shown ? (shown.recordId ?? shown.jobId) : null
+      const active = Boolean(shown && hasActiveRound(shown))
+      // Ignore unpainted panes (contentRows === 0), pre-bucket trees, and stale pre-shrink trees.
+      const staleShrink = Boolean(
+        state.desktopBucket &&
+        e.contentRows > state.desktopBucket.rows + 1 &&
+        e.contentRows === state.desktopMeasured?.rows,
+      )
+      if (e.contentRows > 0 && shownId && state.desktopBucket?.task === shownId && e.contentRows >= state.desktopBucket.rows - 1 && !staleShrink) {
+        const topRow = Math.max(0, e.offset)
+        state.desktopTop = { task: shownId, row: topRow }
+        if (state.pinned && active) {
+          const step = desktopHeadroom(e.bodyRows)
+          const realRows = Math.max(0, e.contentRows - topRow)
+          if (realRows <= e.bodyRows + 1) {
+            state.desktopBucket = null
+            state.desktopTop = null
+            state.desktopMeasured = { task: shownId, rows: e.contentRows }
+            state.toEnd = true
+            $.ui.invalidate('ui.render')
+          } else if (topRow > step + DESKTOP_SHRINK_HYSTERESIS) {
+            state.desktopBucket = { task: shownId, rows: realRows + step }
+            state.desktopTop = null
+            state.desktopMeasured = { task: shownId, rows: e.contentRows }
+            state.toEnd = true
+            $.ui.invalidate('ui.render')
+          }
+        }
+      }
+      // Return without calling next so the synchronous key-probe never moves the viewport.
+      return {}
+    }
     const wasPinned = state.pinned
-    // Desktop rounds the offset but rounds the tree's rows up, so its end can read a row short.
-    if (e.origin.kind === 'person') state.pinned = e.offset + (state.desktop ? 1 : 0) >= e.contentRows - e.bodyRows
+    let clampedOffset: number | undefined
     if (state.desktop) {
       const threads = visibleThreads(state)
       const shown = threads.find(view => (view.recordId ?? view.jobId) === state.selected) ?? threads[0]
       const shownId = shown ? (shown.recordId ?? shown.jobId) : null
       const active = Boolean(shown && hasActiveRound(shown))
-      if (state.desktopMeasured?.task !== shownId) state.desktopMeasured = { task: shownId, rows: e.contentRows }
+      if (e.origin.kind === 'person' && shownId && state.desktopBucket?.task === shownId && state.desktopTop?.task === shownId) {
+        const minOffset = Math.min(state.desktopTop.row, Math.max(0, e.contentRows - e.bodyRows))
+        if (minOffset > 0 && e.offset < minOffset) clampedOffset = minOffset
+      }
+      const effectiveOffset = clampedOffset ?? e.offset
+      // Desktop rounds the offset but rounds the tree's rows up, so its end can read a row short.
+      if (e.origin.kind === 'person') state.pinned = effectiveOffset + 1 >= e.contentRows - e.bodyRows
+      if (state.desktopMeasured?.task !== shownId || e.contentRows <= e.bodyRows + 1) state.desktopMeasured = { task: shownId, rows: e.contentRows }
       let redraw = false
       if (wasPinned && !state.pinned && shown && shownId && active) {
         state.desktopFrozen = { task: shownId, view: shown }
@@ -2061,14 +2111,20 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
       if (state.pinned && e.contentRows > e.bodyRows + 1 && e.contentRows !== state.desktopMeasured!.rows && shownId && active) {
         const currentRows = state.desktopBucket?.task === shownId ? state.desktopBucket.rows : 0
         if (currentRows === 0 || e.contentRows > currentRows + 1) {
-          state.desktopBucket = { task: shownId, rows: e.contentRows + Math.max(e.bodyRows, 20) }
+          state.desktopBucket = { task: shownId, rows: e.contentRows + desktopHeadroom(e.bodyRows) }
+          state.desktopTop = null
           state.toEnd = true
           redraw = true
         }
       }
+      if (e.contentRows > e.bodyRows + 1 && state.desktopMeasured?.task === shownId && e.contentRows !== state.desktopMeasured.rows) {
+        state.desktopMeasured = { task: shownId, rows: -1 }
+      }
       if (redraw) $.ui.invalidate('ui.render')
+    } else if (e.origin.kind === 'person') {
+      state.pinned = e.offset >= e.contentRows - e.bodyRows
     }
-    return next(e)
+    return next(clampedOffset !== undefined ? { ...e, offset: clampedOffset } : e)
   })
   on('ui.render', { component: 'Pane' }, ($, e, next) => {
     if (e.requestId !== PANE) return next(e)
@@ -2103,6 +2159,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
         state.desktopBucket = null
         state.desktopFrozen = null
         state.desktopMeasured = null
+        state.desktopTop = null
         state.pinned = true
       }
       // A thread is switched to in order to see what it is doing now, and its
@@ -2180,12 +2237,17 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
       state.desktopBucket = null
       state.desktopFrozen = null
       state.desktopMeasured = null
+      state.desktopTop = null
     } else {
       if (state.desktopBucket && (state.desktopBucket.task !== shownId || state.desktopBucket.rows <= paneRows || (state.pinned && (!active || paneRows > prevPaneRows)))) {
         state.desktopBucket = null
+        state.desktopTop = null
       }
       if (state.desktopFrozen && (state.desktopFrozen.task !== shownId || state.pinned)) {
         state.desktopFrozen = null
+      }
+      if (state.desktopTop && state.desktopTop.task !== shownId) {
+        state.desktopTop = null
       }
     }
     const tree = desktop
@@ -2202,6 +2264,14 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
           composer,
         })
       : paneBody(ui, threads, paneColumns, paneRows, state.now, state.selected, select, background, fold, composer)
+    if (desktop && state.desktopBucket && !state.desktopProbing) {
+      // Must be issued synchronously inside ui.render (and before to:'end'):
+      // Desktop only routes synchronous ui.render scrolls to our ui.scroll hook,
+      // whereas timer/await scrolls bypass the hook and actually move the pane.
+      state.desktopProbing = true
+      const finishProbe = () => { state.desktopProbing = false }
+      void $.ui.scroll({ in: PANE, to: { key: DESKTOP_TOP_KEY }, block: 'start' }).then(finishProbe, finishProbe)
+    }
     // The status line is the tree's last row and the engine scrolls the whole
     // tree, so a trace that grows carries the status off the bottom of the
     // window. `end` keeps up with a tree that grows until something else moves

@@ -57,6 +57,7 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
   const invalidations = [];
   const focusCalls = [];
   const scrollCalls = [];
+  let inRender = false;
   let now = options.now ?? Date.now();
   let startedAt = options.startedAt ?? now;
   const workspaceRoot = options.workspaceRoot ?? "/work";
@@ -168,7 +169,24 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
     ...(options.submit && { prompt: { submit: options.submit } }),
     ui: { panes: async () => options.panes ?? [], open: async (request) => { if (options.open) await options.open(); opened.push(request); return request.focus ? options.focusResult ?? { isPlaced: true } : openResult; }, close: async () => {}, invalidate: (event) => { invalidations.push(event); }, log: (text, options) => (options?.to === "debug" ? debugLogs : logs).push(text), toast: (text) => toasts.push(text),
       notify: async (text) => { notices.push(text); if (options.notify) return options.notify(); return { isSent: true, channel: "terminal_bell" }; },
-      focus: async (request) => { focusCalls.push(request); return {}; }, scroll: async (request) => { scrollCalls.push(request); }, resolve: () => Object.fromEntries(["Box", "Text", "Code", "Markdown", "Button", "Input"].map((key) => [key, element(key)])) },
+      focus: async (request) => { focusCalls.push(request); return {}; },
+      scroll: (request) => {
+        const syncInRender = inRender;
+        scrollCalls.push({ ...request, syncInRender });
+        if (options.onScroll) {
+          return Promise.resolve(options.onScroll(request, {
+            syncInRender,
+            scroll: (offset, bodyRows, contentRows, kind = "plugin") => hooks.get("ui.scroll:")(
+              engine,
+              { requestId: "codex_tasks", offset, bodyRows, contentRows, origin: { kind } },
+              async (event) => event,
+            ),
+          }));
+        }
+        return Promise.resolve();
+      },
+      resolve: () => Object.fromEntries(["Box", "Text", "Code", "Markdown", "Button", "Input"].map((key) => [key, element(key)])),
+    },
   };
   registerTaskPane((event, matcher, callback) => hooks.set(`${event}:${matcher?.component ?? ""}`, callback ?? matcher), new Set(), undefined, options.push ?? false,
     options.tools, options.director, undefined, options.activitySummaries ?? false);
@@ -229,10 +247,26 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
       { requestId: "codex_tasks", offset, bodyRows, contentRows, origin: { kind } }, async (event) => event),
     command: async (args) => hooks.get("command.run:")(engine, { command: "codex:tasks", args }, async () => assert.fail("command escaped")),
     clockTick: async () => timers.get(1000)?.(),
-    render: async () => JSON.stringify(await hooks.get("ui.render:Pane")(engine,
-      { requestId: "codex_tasks", props: { bodyColumns: 100 } }, async () => {})),
-    renderTree: async (props = {}, surface = "terminal") => hooks.get("ui.render:Pane")(engine,
-      { surface, requestId: "codex_tasks", props: { bodyColumns: 100, ...props } }, async () => {}),
+    render: async () => {
+      inRender = true;
+      let result;
+      try {
+        result = hooks.get("ui.render:Pane")(engine, { requestId: "codex_tasks", props: { bodyColumns: 100 } }, async () => {});
+      } finally {
+        inRender = false;
+      }
+      return JSON.stringify(await result);
+    },
+    renderTree: async (props = {}, surface = "terminal") => {
+      inRender = true;
+      let result;
+      try {
+        result = hooks.get("ui.render:Pane")(engine, { surface, requestId: "codex_tasks", props: { bodyColumns: 100, ...props } }, async () => {});
+      } finally {
+        inRender = false;
+      }
+      return await result;
+    },
   };
 }
 
@@ -2818,7 +2852,7 @@ test("desktop pane buckets overflowing content, freezes trace while scrolled up,
   assert.equal(initial.minHeight, 28);
   assert.equal(initial.children[0].justifyContent, undefined);
 
-  // Overflow beyond one screen allocates a bucket (+bodyRows); <= bucket + 1 passes through, > bucket + 1 bumps.
+  // Overflow beyond one screen allocates a bucket (+half-screen headroom = 14); <= bucket + 1 passes through, > bucket + 1 bumps.
   const invBefore = pane.invalidations.length;
   // The first rows reported for a task still measure the tree drawn before it,
   // and +1 row ceiling rounding on a 1-screen task (29 for bodyRows=28) must not allocate a bucket.
@@ -2830,7 +2864,7 @@ test("desktop pane buckets overflowing content, freezes trace while scrolled up,
   await pane.scroll(8, 28, 36, "plugin");
   assert.equal(pane.invalidations.length, invBefore + 1);
   const r1 = await renderDesktop();
-  assert.equal(r1.minHeight, 64);
+  assert.equal(r1.minHeight, 50);
   assert.equal(r1.justifyContent, "flex-end");
   assert.equal(r1.children[0].minHeight, 28);
   assert.equal(r1.children[0].children[0].justifyContent, undefined);
@@ -2844,39 +2878,40 @@ test("desktop pane buckets overflowing content, freezes trace while scrolled up,
   // Restore bodyRows=28 and re-allocate bucket to continue the remaining assertions.
   await renderDesktop();
   await pane.scroll(8, 28, 36, "plugin");
-  assert.equal((await renderDesktop()).minHeight, 64);
+  assert.equal((await renderDesktop()).minHeight, 50);
 
   const invAfterAlloc = pane.invalidations.length;
-  await pane.scroll(37, 28, 65, "plugin");
+  await pane.scroll(23, 28, 51, "plugin");
   assert.equal(pane.invalidations.length, invAfterAlloc);
-  await pane.scroll(38, 28, 66, "plugin");
+  await pane.scroll(24, 28, 52, "plugin");
   assert.equal(pane.invalidations.length, invAfterAlloc + 1);
-  assert.equal((await renderDesktop()).minHeight, 94);
+  assert.equal((await renderDesktop()).minHeight, 66);
 
   // Toggling a fold keeps the bucket intact.
   const foldBtn = findAll(await renderDesktop(), (n) => n.type === "Button" && String(n.key ?? "").startsWith("codex_fold_"))[0];
   assert.ok(foldBtn);
   foldBtn.onPress();
-  assert.equal((await renderDesktop()).minHeight, 94);
+  assert.equal((await renderDesktop()).minHeight, 66);
 
   // User scrolls up: trace freezes at that moment, folds still toggle, live updates do not pull to end.
-  await pane.scroll(10, 28, 94, "person");
+  await pane.scroll(10, 28, 66, "person");
   pane.live.lastMessage = { kind: "assistant", text: "new-while-scrolled-up", at: nowIso };
   pane.live.tail = [...pane.live.tail, { seq: "3", at: nowIso, type: "message.completed", text: "assistant: new-while-scrolled-up", body: "new-while-scrolled-up", from: "0" }];
   pane.touch();
   await pane.tick();
-  const scrollsBeforeUp = pane.scrollCalls.length;
+  const endScrolls = () => pane.scrollCalls.filter((c) => c.to === "end").length;
+  const endsBeforeUp = endScrolls();
   const whileUp = await renderDesktop();
   const whileUpText = JSON.stringify(whileUp);
-  assert.equal(whileUp.minHeight, 94);
+  assert.equal(whileUp.minHeight, 66);
   assert.match(whileUpText, /initial-msg/);
   assert.doesNotMatch(whileUpText, /new-while-scrolled-up/);
-  assert.equal(pane.scrollCalls.length, scrollsBeforeUp);
+  assert.equal(endScrolls(), endsBeforeUp);
   // Folding still toggles on the frozen trace without pulling to end.
   const frozenFold = findAll(whileUp, (n) => n.type === "Button" && String(n.key ?? "").startsWith("codex_fold_"))[0];
   frozenFold.onPress();
   assert.doesNotMatch(JSON.stringify(await renderDesktop()), /echo hi/);
-  assert.equal(pane.scrollCalls.length, scrollsBeforeUp);
+  assert.equal(endScrolls(), endsBeforeUp);
 
   // Sending from the pane while scrolled up unfreezes and shows latest content.
   const sendInput = findAll(whileUp, (n) => n.type === "Input")[0];
@@ -2885,7 +2920,7 @@ test("desktop pane buckets overflowing content, freezes trace while scrolled up,
   assert.match(JSON.stringify(await renderDesktop()), /new-while-scrolled-up/);
 
   // Scroll up again and complete the task while unpinned: bucket and frozen trace stay intact, status updates to Completed.
-  await pane.scroll(10, 28, 94, "person");
+  await pane.scroll(10, 28, 66, "person");
   const endedAt = new Date().toISOString();
   pane.files.set(pane.jobPath, { ...pane.files.get(pane.jobPath), status: "completed", completedAt: endedAt });
   pane.files.set(pane.viewPath, {
@@ -2902,14 +2937,123 @@ test("desktop pane buckets overflowing content, freezes trace while scrolled up,
   await pane.tick();
   const doneWhileUp = await renderDesktop();
   const doneWhileUpText = JSON.stringify(doneWhileUp);
-  assert.equal(doneWhileUp.minHeight, 94);
+  assert.equal(doneWhileUp.minHeight, 66);
   assert.match(doneWhileUpText, /Completed/);
   assert.doesNotMatch(doneWhileUpText, /final-msg/);
 
   // Returning to the bottom unfreezes final output and drops the finished task's bucket.
-  await pane.scroll(65, 28, 94, "person");
+  await pane.scroll(37, 28, 66, "person");
   const doneAtBottom = await renderDesktop();
   assert.equal(doneAtBottom.minHeight, 28);
   assert.equal(doneAtBottom.children[0].justifyContent, undefined);
   assert.match(JSON.stringify(doneAtBottom), /final-msg/);
+});
+
+test("desktop task pane probes Brief top synchronously inside ui.render, clamps scroll-up, and reclaims excess blank", async () => {
+  // Model real Desktop behavior: only $.ui.scroll issued synchronously inside
+  // ui.render reaches the plugin's ui.scroll hook; deferred calls bypass it and
+  // physically jump the viewport.
+  const screen = { bodyRows: 28, contentRows: 28, anchorRow: 0, viewportOffset: 0 };
+  const pendingScrolls = [];
+  const pane = await paneHarness(new Map(), { isPlaced: true }, "session", {
+    watch: false,
+    onScroll: (request, { syncInRender, scroll }) => {
+      const target = request.to?.key === "codex_desktop_top"
+        ? screen.anchorRow
+        : Math.max(0, screen.contentRows - screen.bodyRows);
+      if (!syncInRender) {
+        screen.viewportOffset = target;
+        return;
+      }
+      const p = Promise.resolve().then(async () => {
+        const res = await scroll(target, screen.bodyRows, screen.contentRows, "plugin");
+        if (typeof res?.offset === "number") screen.viewportOffset = res.offset;
+      });
+      pendingScrolls.push(p);
+      return p;
+    },
+  });
+  const drainScrolls = async () => {
+    while (pendingScrolls.length) await pendingScrolls.shift();
+  };
+  const renderDesktop = async () => {
+    const tree = await pane.renderTree({ isFocused: false, scroll: { bodyRows: screen.bodyRows, offset: screen.viewportOffset } }, "desktop");
+    await drainScrolls();
+    return tree;
+  };
+
+  // Seed initial 1-screen height, then grow to 36 rows -> bucket allocates 36 + 14 = 50.
+  await renderDesktop();
+  screen.contentRows = 36;
+  await renderDesktop();
+  screen.contentRows = 50;
+  screen.anchorRow = 14;
+  screen.viewportOffset = 22;
+
+  const callsBefore = pane.scrollCalls.length;
+  const bucketed = await renderDesktop();
+  assert.equal(bucketed.minHeight, 50);
+  const batch = pane.scrollCalls.slice(callsBefore);
+  assert.equal(batch.length, 2);
+  assert.deepEqual(batch[0].to, { key: "codex_desktop_top" });
+  assert.equal(batch[0].syncInRender, true);
+  assert.equal(batch[1].to, "end");
+  assert.equal(batch[1].syncInRender, true);
+  // Probe was swallowed (return {}), so the viewport stayed at end instead of jumping to Brief top.
+  assert.equal(screen.viewportOffset, 22);
+  assert.ok(pane.scrollCalls.every((c) => c.syncInRender === true));
+
+  // Unpainted pane (contentRows === 0) must not wipe the measured anchor row.
+  screen.contentRows = 0;
+  screen.anchorRow = 0;
+  await renderDesktop();
+  screen.contentRows = 50;
+  screen.anchorRow = 14;
+  const clamped = await pane.scroll(4, 28, 50, "person");
+  assert.equal(clamped.offset, 14);
+  screen.viewportOffset = clamped.offset;
+
+  // While scrolled up, layout changes (e.g. pane narrowing or task list growing) refresh the clamp on the next render without pulling to end.
+  screen.anchorRow = 8;
+  const endsBeforeUnpinned = pane.scrollCalls.filter((c) => c.to === "end").length;
+  await renderDesktop();
+  assert.equal(pane.scrollCalls.filter((c) => c.to === "end").length, endsBeforeUnpinned);
+  assert.equal(screen.viewportOffset, 14);
+  const clampedAfterResize = await pane.scroll(3, 28, 50, "person");
+  assert.equal(clampedAfterResize.offset, 8);
+
+  // Return to bottom (re-pin), then trigger a shrink (topRow 25 > headroom 14 + hysteresis 8 -> realRows 45, new bucket 59).
+  await pane.scroll(22, 28, 50, "person");
+  await pane.scroll(24, 28, 52, "plugin");
+  assert.equal((await renderDesktop()).minHeight, 66);
+  // Bump once more so we have plenty of blank to shrink (> 22 rows).
+  await pane.scroll(40, 28, 68, "plugin");
+  assert.equal((await renderDesktop()).minHeight, 82);
+
+  screen.contentRows = 82;
+  screen.anchorRow = 37; // realRows = 45 > 29, topRow = 37 > 14 + 8 -> shrinks to 45 + 14 = 59
+  const invBeforeShrink = pane.invalidations.length;
+  await renderDesktop();
+  assert.equal(pane.invalidations.length, invBeforeShrink + 1);
+  // Immediate post-shrink render while screen still reports stale 82 rows must keep bucket at 59 (not re-bump to 96).
+  const afterShrink = await renderDesktop();
+  assert.equal(afterShrink.minHeight, 59);
+  assert.equal(pane.invalidations.length, invBeforeShrink + 1);
+
+  // Content shrinks to <= 1 screen (realRows 24 <= 29): probe drops bucket, and stale end contentRows=59 must not re-allocate.
+  screen.contentRows = 59;
+  screen.anchorRow = 35;
+  await renderDesktop();
+  const afterDrop = await renderDesktop();
+  assert.equal(afterDrop.minHeight, 28);
+  // Even an extra render while screen still reports old 59 rows keeps bucket dropped.
+  assert.equal((await renderDesktop()).minHeight, 28);
+  // Once real 1-screen height (24) is reported, subsequent genuine overflow to 36 allocates cleanly again.
+  screen.contentRows = 24;
+  screen.anchorRow = 0;
+  await renderDesktop();
+  screen.contentRows = 36;
+  await renderDesktop();
+  assert.equal((await renderDesktop()).minHeight, 50);
+  assert.ok(pane.scrollCalls.every((c) => c.syncInRender === true));
 });

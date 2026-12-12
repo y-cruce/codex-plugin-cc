@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { desktopPaneBody, formatAnswer, formatQuestion } from "../plugins/codex/hooks/task-pane/desktop-pane.ts";
+import { DESKTOP_TOP_KEY, desktopPaneBody, formatAnswer, formatQuestion } from "../plugins/codex/hooks/task-pane/desktop-pane.ts";
 import { registerTaskPane } from "../plugins/codex/hooks/task-pane/register.ts";
 import { PANE_USER_PREFIX } from "../plugins/codex/hooks/live-tool-row/view.ts";
 
@@ -152,12 +152,17 @@ test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered ca
   assert.equal(traceBox.children.some((n) => n.type === "Text" && textOf(n) === "…"), false);
   assert.doesNotMatch(allText, /────|❯|◆|◇|✻/);
 
-  // Every plain Button wraps a Box so Desktop draws it with 0px horizontal padding.
-  const plainBtns = collect(tree, (n) => n.type === "Button" && n.props.plain);
+  // Every visible plain Button wraps a Box so Desktop draws it with 0px horizontal padding.
+  const plainBtns = collect(tree, (n) => n.type === "Button" && n.props.plain && n.props.key !== DESKTOP_TOP_KEY);
   assert.ok(plainBtns.length >= 5);
   for (const btn of plainBtns) {
     assert.equal(btn.children[0]?.type, "Box", `plain button ${btn.props.key} must wrap a Box for alignment`);
   }
+  const topAnchorBox = traceBox.children[0];
+  assert.equal(topAnchorBox.props.position, "absolute");
+  assert.equal(topAnchorBox.props.height, 0);
+  assert.equal(topAnchorBox.props.overflow, "hidden");
+  assert.equal(topAnchorBox.children[0]?.props.key, DESKTOP_TOP_KEY);
 
   // Message cards have round border, #8080801a fill, separate caption source, and Markdown body.
   const cards = collect(traceBox, (n) => n.type === "Box" && n.props.borderStyle === "round");
@@ -238,16 +243,18 @@ test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered ca
   assert.equal((textOf(waitingTree.children[0]).match(/Proceed\?/g) ?? []).length, 1);
   assert.match(textOf(wChildren.at(-1)), /Waiting for answer/);
 
-  // Completed state hides status row and switches placeholder to new round.
+  // Completed state hides status row and switches placeholder to new round; unpadded completed tree omits the top anchor.
   const done = sampleView({ status: "completed", activeRoundId: null, endedAt: "2026-12-10T01:01:20Z", activitySummary: "Should not appear" });
   const doneTree = desktopPaneBody(ui, { threads: [done], now, selected: "rec-1", onSelect: () => {}, composer });
   assert.equal(textOf(doneTree).includes("Should not appear"), false);
+  assert.equal(collect(doneTree, (n) => n.props.key === DESKTOP_TOP_KEY).length, 0);
   const doneInput = collect(doneTree, (n) => n.type === "Input")[0];
   assert.equal(doneInput.props.rows, 2);
   assert.equal(doneInput.props.placeholder, "Start a new round in this thread…");
 
   // Bucketed minRows wraps the 1-screen inner viewport at the bottom so trace stays top-aligned inside the viewport; frozen holds trace/plan while status & composer stay live.
   const bucketed = desktopPaneBody(ui, { threads: [done], now, rows: 28, minRows: 64, frozen: running, selected: "rec-1", onSelect: () => {}, composer });
+  assert.equal(collect(bucketed, (n) => n.props.key === DESKTOP_TOP_KEY).length, 1);
   assert.equal(bucketed.props.minHeight, 64);
   assert.equal(bucketed.props.justifyContent, "flex-end");
   const innerViewport = bucketed.children[0];
