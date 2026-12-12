@@ -37,7 +37,7 @@ function flush() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function createHarness({ sessionId = "sess-1", plugins = [], forkImpl } = {}) {
+function createHarness({ sessionId = "sess-1", surfaces = ["desktop"], plugins = [], forkImpl } = {}) {
   const store = new Map();
   const hooks = new Map();
   const forks = [];
@@ -53,6 +53,7 @@ function createHarness({ sessionId = "sess-1", plugins = [], forkImpl } = {}) {
   const engine = {
     session: {
       id: async () => sessionId,
+      surfaces: async () => surfaces,
     },
     state: {
       get: async ({ plugin, key }) => (plugin === "engine" && key === "plugins" ? { value: plugins } : { value: undefined }),
@@ -120,7 +121,15 @@ test("parseProposal and normalizeKey handle valid, none, and malformed outputs",
   assert.equal(normalizeKey("缓存已修改。"), normalizeKey("缓存已修改"));
 });
 
-test("turn.step gates by cadence, main thread, concurrency, turnId, dedupe, and builtin plugin", async () => {
+test("turn.step gates by surfaces, cadence, main thread, concurrency, turnId, dedupe, and builtin plugin", async () => {
+  // Headless session (no attached surfaces) -> never forks.
+  const headless = createHarness({
+    surfaces: [],
+    forkImpl: async () => ({ isAnswered: true, text: "learn: Should not appear." }),
+  });
+  await headless.runStep({ index: CHECK_EVERY, turnId: "t1" });
+  assert.equal(headless.forks.length, 0);
+
   // Builtin already registered -> never forks, never renders.
   const builtin = createHarness({
     plugins: [{ name: BUILTIN_PLUGIN_NAME }],

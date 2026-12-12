@@ -100,13 +100,21 @@ async function updateSession(engine: EngineInterface, sessionId: string, patch: 
 
 async function clearView(engine: EngineInterface, state: RuntimeState, sessionId: string): Promise<void> {
   state.inFlightExplain.delete(sessionId)
-  await updateSession(engine, sessionId, { view: undefined })
-  engine.ui.invalidate('ui.render')
+  try {
+    await updateSession(engine, sessionId, { view: undefined })
+    engine.ui.invalidate('ui.render')
+  } catch {
+    // Ignore store errors on background UI dismiss.
+  }
 }
 
 async function markKnown(engine: EngineInterface, state: RuntimeState, sessionId: string, line: string): Promise<void> {
-  const known = readStringList(await engine.store.get('known'))
-  await engine.store.set('known', appendUnique(known, line))
+  try {
+    const known = readStringList(await engine.store.get('known'))
+    await engine.store.set('known', appendUnique(known, line))
+  } catch {
+    // Ignore store errors on background UI action.
+  }
   await clearView(engine, state, sessionId)
 }
 
@@ -149,22 +157,23 @@ async function explainLine(engine: EngineInterface, state: RuntimeState, session
 }
 
 async function maybePropose(engine: EngineInterface, state: RuntimeState, turnId: string): Promise<void> {
-  let sessionId: string
+  let lockedSessionId: string | null = null
   try {
-    sessionId = await engine.session.id()
-  } catch {
-    return
-  }
-  state.endedSessions.delete(sessionId)
-  if (state.inFlightPropose.has(sessionId)) return
-  if (await isBuiltinRegistered(engine, state, sessionId)) return
+    const surfaces = await engine.session.surfaces()
+    if (!Array.isArray(surfaces) || surfaces.length === 0) return
 
-  const initialSessions = readSessions(await engine.store.get('sessions'))
-  const initial = findSession(initialSessions, sessionId)
-  if (initial?.view || (turnId && initial?.offeredTurn === turnId)) return
+    const sessionId = await engine.session.id()
+    state.endedSessions.delete(sessionId)
+    if (state.inFlightPropose.has(sessionId)) return
+    if (await isBuiltinRegistered(engine, state, sessionId)) return
 
-  state.inFlightPropose.add(sessionId)
-  try {
+    const initialSessions = readSessions(await engine.store.get('sessions'))
+    const initial = findSession(initialSessions, sessionId)
+    if (initial?.view || (turnId && initial?.offeredTurn === turnId)) return
+
+    state.inFlightPropose.add(sessionId)
+    lockedSessionId = sessionId
+
     const seen = readStringList(await engine.store.get('seen'))
     const known = readStringList(await engine.store.get('known'))
     const reply = await engine.model.fork({
@@ -194,9 +203,9 @@ async function maybePropose(engine: EngineInterface, state: RuntimeState, turnId
     }))
     engine.ui.invalidate('ui.render')
   } catch {
-    // Background observer stays silent on fork or store errors.
+    // Background observer stays silent on surface, fork, or store errors.
   } finally {
-    state.inFlightPropose.delete(sessionId)
+    if (lockedSessionId !== null) state.inFlightPropose.delete(lockedSessionId)
   }
 }
 
