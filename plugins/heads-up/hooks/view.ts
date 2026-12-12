@@ -11,25 +11,81 @@ export type StoredView =
 
 export type AbovePromptUI = Pick<Elements['desktop'], 'Box' | 'Text' | 'Button' | 'Markdown' | 'Code'>
 
-export type OfferHandlers = {
-  onLearnMore: () => void
-  onKnown: () => void
-  onToggleAbout?: () => void
-  onDismiss: () => void
+export type ViewActionId =
+  | 'learn_more'
+  | 'known'
+  | 'toggle_about'
+  | 'understood'
+  | 'chat'
+  | 'helpful'
+  | 'not_relevant'
+  | 'not_understood'
+  | 'dismiss'
+  | 'failed_ok'
+
+export type ViewAction = {
+  id: ViewActionId
+  key: string
+  hotkey: string
+  label: string
+  dim?: boolean
+  role?: 'dismiss'
 }
 
-export type ExplainedHandlers = {
-  onUnderstood: () => void
-  onChat: () => void
-  onDismiss: () => void
+export function viewActions(
+  view: StoredView,
+  opts: { showAbout?: boolean; isAboutOpen?: boolean } = {},
+): ViewAction[] {
+  if (view.kind === 'offer') {
+    const actions: ViewAction[] = [
+      { id: 'learn_more', key: 'heads_up_learn_more', hotkey: '1', label: '了解更多' },
+      { id: 'known', key: 'heads_up_known', hotkey: '2', label: '已经知道' },
+    ]
+    if (opts.showAbout) {
+      actions.push({
+        id: 'toggle_about',
+        key: 'heads_up_about_toggle',
+        hotkey: '3',
+        label: opts.isAboutOpen ? '返回主题' : '这是什么',
+        dim: true,
+      })
+    }
+    actions.push({ id: 'dismiss', key: 'heads_up_dismiss', hotkey: '0', label: '关闭', role: 'dismiss' })
+    return actions
+  }
+  if (view.kind === 'explained') {
+    return [
+      { id: 'understood', key: 'heads_up_understood', hotkey: '1', label: '明白了' },
+      { id: 'chat', key: 'heads_up_chat', hotkey: '2', label: '在主对话继续聊' },
+      { id: 'dismiss', key: 'heads_up_dismiss', hotkey: '0', label: '关闭', role: 'dismiss' },
+    ]
+  }
+  if (view.kind === 'asked') {
+    const isOffer = view.iteration === undefined
+    const actions: ViewAction[] = [
+      { id: 'helpful', key: 'heads_up_helpful', hotkey: '1', label: '有帮助' },
+    ]
+    if (isOffer) {
+      actions.push({ id: 'not_relevant', key: 'heads_up_not_relevant', hotkey: '2', label: '不相关' })
+    }
+    actions.push({
+      id: 'not_understood',
+      key: 'heads_up_not_understood',
+      hotkey: isOffer ? '3' : '2',
+      label: '没看懂',
+    })
+    actions.push({ id: 'dismiss', key: 'heads_up_dismiss', hotkey: '0', label: '关闭', role: 'dismiss' })
+    return actions
+  }
+  if (view.kind === 'failed') {
+    return [
+      { id: 'failed_ok', key: 'heads_up_failed_ok', hotkey: '0', label: '好的', role: 'dismiss' },
+    ]
+  }
+  return []
 }
 
-export type AskedHandlers = {
-  onHelpful: () => void
-  onNotRelevant?: () => void
-  onNotUnderstood: () => void
-  onDismiss: () => void
-}
+export type OnViewAction = (actionId: ViewActionId) => void
 
 type CopySpan = { text: string; bold?: boolean }
 const ABOUT_SPANS: ReadonlyArray<ReadonlyArray<CopySpan>> = [
@@ -80,37 +136,28 @@ function renderLead(ui: AbovePromptUI, tag: NoteTag, surface: string): RenderEle
   })
 }
 
-type ChoiceSpec = {
-  key: string
-  hotkey: string
-  label: string
-  onPress: () => void
-  dim?: boolean
-  role?: 'dismiss'
-}
-
-function renderChoice(ui: AbovePromptUI, spec: ChoiceSpec): RenderElement {
+function renderChoice(ui: AbovePromptUI, action: ViewAction, onAction: OnViewAction): RenderElement {
   const { Box, Button } = ui
   return Box({
     marginRight: CHOICE_GAP,
     children: [
       Button({
-        key: spec.key,
-        hotkey: spec.hotkey,
-        label: spec.label,
-        ...(spec.dim ? { dimColor: true } : {}),
-        ...(spec.role ? { role: spec.role } : {}),
-        onPress: spec.onPress,
+        key: action.key,
+        hotkey: action.hotkey,
+        label: action.label,
+        ...(action.dim ? { dimColor: true } : {}),
+        ...(action.role ? { role: action.role } : {}),
+        onPress: () => onAction(action.id),
       }),
     ],
   })
 }
 
-function renderChoicesRow(ui: AbovePromptUI, specs: readonly ChoiceSpec[]): RenderElement {
+function renderChoicesRow(ui: AbovePromptUI, actions: readonly ViewAction[], onAction: OnViewAction): RenderElement {
   const { Box } = ui
   return Box({
     flexWrap: 'wrap',
-    children: specs.map((spec) => renderChoice(ui, spec)),
+    children: actions.map((action) => renderChoice(ui, action, onAction)),
   })
 }
 
@@ -124,15 +171,15 @@ export function renderOffer(
   ui: AbovePromptUI,
   opts: {
     tag: NoteTag
-    line: string
+    view: Extract<StoredView, { kind: 'offer' }>
     surface: string
     showAbout: boolean
     isAboutOpen: boolean
-    handlers: OfferHandlers
+    onAction: OnViewAction
   },
 ): RenderElement {
   const { Box, Text } = ui
-  const { tag, line, surface, showAbout, isAboutOpen, handlers } = opts
+  const { tag, view, surface, showAbout, isAboutOpen, onAction } = opts
 
   let head: RenderElement
   if (isAboutOpen && showAbout) {
@@ -151,41 +198,20 @@ export function renderOffer(
           flexShrink: 0,
           children: showAbout ? [lead, renderAboutCard(ui)] : [lead],
         }),
-        Text({ wrap: 'wrap', children: line }),
+        Text({ wrap: 'wrap', children: view.line }),
       ],
     })
   } else {
     head = Text({
       wrap: 'wrap',
-      children: [renderLead(ui, tag, surface), line],
+      children: [renderLead(ui, tag, surface), view.line],
     })
   }
-
-  const choices: ChoiceSpec[] = [
-    { key: 'heads_up_learn_more', hotkey: '1', label: '了解更多', onPress: handlers.onLearnMore },
-    { key: 'heads_up_known', hotkey: '2', label: '已经知道', onPress: handlers.onKnown },
-  ]
-  if (showAbout && handlers.onToggleAbout) {
-    choices.push({
-      key: 'heads_up_about_toggle',
-      hotkey: '3',
-      label: isAboutOpen ? '返回主题' : '这是什么',
-      onPress: handlers.onToggleAbout,
-      dim: true,
-    })
-  }
-  choices.push({
-    key: 'heads_up_dismiss',
-    hotkey: '0',
-    label: '关闭',
-    onPress: handlers.onDismiss,
-    role: 'dismiss',
-  })
 
   return Box({
     flexDirection: 'column',
     marginTop: 1,
-    children: [head, renderChoicesRow(ui, choices)],
+    children: [head, renderChoicesRow(ui, viewActions(view, { showAbout, isAboutOpen }), onAction)],
   })
 }
 
@@ -203,14 +229,14 @@ export function renderExplained(
   ui: AbovePromptUI,
   opts: {
     tag: NoteTag
-    line: string
+    view: Extract<StoredView, { kind: 'explained' }>
     cards: readonly ExplanationCard[]
     surface: string
-    handlers: ExplainedHandlers | null
+    onAction: OnViewAction | null
   },
 ): RenderElement {
   const { Box, Code, Text } = ui
-  const { tag, line, cards, surface, handlers } = opts
+  const { tag, view, cards, surface, onAction } = opts
 
   const cardNodes = cards.map((card) => {
     const parts: RenderElement[] = []
@@ -239,19 +265,15 @@ export function renderExplained(
       children: [
         Text({
           wrap: 'wrap',
-          children: [renderLead(ui, tag ?? DEFAULT_TAG, surface), noteTopic(line)],
+          children: [renderLead(ui, tag ?? DEFAULT_TAG, surface), noteTopic(view.line)],
         }),
       ],
     }),
     ...cardNodes,
   ]
 
-  if (handlers !== null) {
-    children.push(renderChoicesRow(ui, [
-      { key: 'heads_up_understood', hotkey: '1', label: '明白了', onPress: handlers.onUnderstood },
-      { key: 'heads_up_chat', hotkey: '2', label: '在主对话继续聊', onPress: handlers.onChat },
-      { key: 'heads_up_dismiss', hotkey: '0', label: '关闭', onPress: handlers.onDismiss, role: 'dismiss' },
-    ]))
+  if (onAction !== null) {
+    children.push(renderChoicesRow(ui, viewActions(view), onAction))
   }
 
   return Box({
@@ -264,27 +286,13 @@ export function renderExplained(
 export function renderAsked(
   ui: AbovePromptUI,
   opts: {
-    isExplained: boolean
-    handlers: AskedHandlers
+    view: Extract<StoredView, { kind: 'asked' }>
+    onAction: OnViewAction
   },
 ): RenderElement {
   const { Box, Text } = ui
-  const { isExplained, handlers } = opts
-
-  const hasNotRelevant = !isExplained && Boolean(handlers.onNotRelevant)
-  const choices: ChoiceSpec[] = [
-    { key: 'heads_up_helpful', hotkey: '1', label: '有帮助', onPress: handlers.onHelpful },
-  ]
-  if (hasNotRelevant && handlers.onNotRelevant) {
-    choices.push({ key: 'heads_up_not_relevant', hotkey: '2', label: '不相关', onPress: handlers.onNotRelevant })
-  }
-  choices.push({
-    key: 'heads_up_not_understood',
-    hotkey: hasNotRelevant ? '3' : '2',
-    label: '没看懂',
-    onPress: handlers.onNotUnderstood,
-  })
-  choices.push({ key: 'heads_up_dismiss', hotkey: '0', label: '关闭', onPress: handlers.onDismiss, role: 'dismiss' })
+  const { view, onAction } = opts
+  const actions = viewActions(view)
 
   return Box({
     marginTop: 1,
@@ -294,13 +302,18 @@ export function renderAsked(
         marginRight: CHOICE_GAP,
         children: [Text({ dimColor: true, wrap: 'truncate-end', children: '已关闭。' })],
       }),
-      ...choices.map((spec) => renderChoice(ui, spec)),
+      ...actions.map((action) => renderChoice(ui, action, onAction)),
     ],
   })
 }
 
-export function renderFailed(ui: AbovePromptUI, onDismiss: () => void): RenderElement {
+export function renderFailed(
+  ui: AbovePromptUI,
+  view: Extract<StoredView, { kind: 'failed' }>,
+  onAction: OnViewAction,
+): RenderElement {
   const { Box, Text } = ui
+  const [okAction] = viewActions(view)
   return Box({
     marginTop: 1,
     children: [
@@ -312,13 +325,7 @@ export function renderFailed(ui: AbovePromptUI, onDismiss: () => void): RenderEl
           ' ',
         ],
       }),
-      renderChoice(ui, {
-        key: 'heads_up_failed_ok',
-        hotkey: '0',
-        label: '好的',
-        onPress: onDismiss,
-        role: 'dismiss',
-      }),
+      ...(okAction ? [renderChoice(ui, okAction, onAction)] : []),
     ],
   })
 }

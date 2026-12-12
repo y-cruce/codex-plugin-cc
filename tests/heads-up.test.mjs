@@ -154,14 +154,20 @@ function createHarness({
     return rendered === sentinel ? null : rendered;
   }
 
-  async function submitPrompt({ text = "hello", origin = { kind: "composer" }, command, context } = {}) {
+  async function submitPromptResult({ text = "hello", origin = { kind: "composer" }, command, context } = {}) {
     const handler = hooks.get("prompt.submit");
     let passed;
-    await handler(engine, { text, origin, command, context }, async (e) => {
+    const result = await handler(engine, { text, origin, command, context }, async (e) => {
       passed = e;
       return {};
     });
-    return passed;
+    await flush();
+    await flush();
+    return { result, passed };
+  }
+
+  async function submitPrompt(opts = {}) {
+    return (await submitPromptResult(opts)).passed;
   }
 
   async function detach(nextSurfaces) {
@@ -188,6 +194,7 @@ function createHarness({
     runStep,
     render,
     submitPrompt,
+    submitPromptResult,
     detach,
     classicSessionEndOther,
     endSession,
@@ -608,4 +615,82 @@ test("72h session eviction protection, classic.SessionEnd(other), and unattended
   await h.classicSessionEndOther();
   await h.endSession("other");
   assert.equal(await h.render(), null);
+});
+
+test("single-digit prompt.submit intercepts matching view hotkeys and passes others through", async () => {
+  const offerView = {
+    kind: "offer",
+    line: "Caching adds write cost.",
+    explanation: "**One-off cost rises**\n\nCheck follow-up rate.",
+    shownAt: Date.now(),
+  };
+  const explainedView = {
+    kind: "explained",
+    line: "Caching adds write cost.",
+    text: "**One-off cost rises**\n\nCheck follow-up rate.",
+    iteration: 1,
+    shownAt: Date.now(),
+  };
+
+  const cases = [
+    {
+      name: "offer + 1 -> drops and expands",
+      view: offerView,
+      text: " １ ",
+      expectDrop: "heads-up：已按「了解更多」。只发送一个数字会按下提示上的对应按钮，不会发给 Claude。",
+      expectKind: "explained",
+      expectFilled: false,
+    },
+    {
+      name: "explained + 2 -> drops and chats in main session",
+      view: explainedView,
+      text: "2",
+      expectDrop: "heads-up：已按「在主对话继续聊」。只发送一个数字会按下提示上的对应按钮，不会发给 Claude。",
+      expectKind: null,
+      expectFilled: true,
+    },
+    {
+      name: "explained + 3 -> no matching hotkey, passes through",
+      view: explainedView,
+      text: "3",
+      expectDrop: null,
+      expectKind: "explained",
+      expectFilled: false,
+    },
+    {
+      name: "no note + 1 -> passes through",
+      view: null,
+      text: "1",
+      expectDrop: null,
+      expectKind: null,
+      expectFilled: false,
+    },
+    {
+      name: "offer + numbered prose -> passes through",
+      view: offerView,
+      text: "1. 先做这个",
+      expectDrop: null,
+      expectKind: "offer",
+      expectFilled: false,
+    },
+  ];
+
+  for (const tc of cases) {
+    const h = createHarness();
+    if (tc.view) {
+      h.store.set("sessions", [{ id: "sess-1", tag: HEADS_UP_TAG, view: tc.view }]);
+    }
+    const { result, passed } = await h.submitPromptResult({ text: tc.text });
+
+    if (tc.expectDrop !== null) {
+      assert.equal(result?.drop, tc.expectDrop, tc.name);
+      assert.equal(passed, undefined, tc.name);
+    } else {
+      assert.equal(result?.drop, undefined, tc.name);
+      assert.equal(passed?.text, tc.text, tc.name);
+    }
+    const currentView = h.store.get("sessions")?.[0]?.view ?? null;
+    assert.equal(currentView?.kind ?? null, tc.expectKind, tc.name);
+    assert.equal(h.fills.length > 0, tc.expectFilled, tc.name);
+  }
 });

@@ -20,8 +20,9 @@ import {
   renderFailed,
   renderOffer,
   renderWithDebug,
+  viewActions,
 } from './view.ts'
-import type { AbovePromptUI, StoredView } from './view.ts'
+import type { AbovePromptUI, StoredView, ViewActionId } from './view.ts'
 
 export const CHECK_EVERY = 6
 export const CLEAR_AFTER_PROMPTS = 2
@@ -603,17 +604,137 @@ async function handleMainStep(
   }
 }
 
+type ViewActionContext = {
+  sessionId: string
+  surface: string
+  tag: NoteTag
+  view: StoredView
+  parsedCards?: readonly ExplanationCard[]
+}
+
+async function runViewAction(
+  engine: EngineInterface,
+  state: RuntimeState,
+  ctx: ViewActionContext,
+  actionId: ViewActionId,
+): Promise<void> {
+  const { sessionId, surface, tag, view } = ctx
+  try {
+    if (view.kind === 'offer') {
+      if (actionId === 'learn_more') {
+        await resetBackoff(engine)
+        if (view.explanation !== undefined && parseExplanation(view.explanation).length > 0) {
+          await showExplained(engine, state, sessionId, view.line, view.explanation, 1)
+        } else {
+          await explainFallback(engine, state, sessionId, view.line)
+        }
+        return
+      }
+      if (actionId === 'known') {
+        await resetBackoff(engine)
+        await markKnownAndClear(engine, sessionId, view.line)
+        return
+      }
+      if (actionId === 'toggle_about') {
+        toggleAboutOpen(state, sessionId, aboutKeyOf(view))
+        engine.ui.invalidate('ui.render')
+        return
+      }
+      if (actionId === 'dismiss') {
+        await resetBackoff(engine)
+        await enterAsked(engine, state, sessionId, view.line)
+      }
+      return
+    }
+
+    if (view.kind === 'explained') {
+      if (actionId === 'understood') {
+        await resetBackoff(engine)
+        await markKnownAndClear(engine, sessionId, view.line)
+        return
+      }
+      if (actionId === 'chat') {
+        const cards = ctx.parsedCards ?? parseExplanation(view.text)
+        await respondInMainSession(engine, state, sessionId, surface, view.line, cards, tag)
+        return
+      }
+      if (actionId === 'dismiss') {
+        await resetBackoff(engine)
+        await enterAsked(engine, state, sessionId, view.line, view.iteration)
+      }
+      return
+    }
+
+    if (view.kind === 'asked') {
+      state.askedTimers.get(sessionId)?.cancel()
+      state.askedTimers.delete(sessionId)
+      if (actionId === 'helpful') {
+        await resetBackoff(engine)
+        await markKnownAndClear(engine, sessionId, view.line)
+        return
+      }
+      if (actionId === 'not_relevant' || actionId === 'not_understood') {
+        await resetBackoff(engine)
+        await clearView(engine, sessionId)
+        return
+      }
+      if (actionId === 'dismiss') {
+        await expireAsked(engine, state, sessionId)
+      }
+      return
+    }
+
+    if (view.kind === 'failed' && actionId === 'failed_ok') {
+      await clearView(engine, sessionId)
+    }
+  } catch {
+    // Never propagate errors from background view actions.
+  }
+}
+
+type PromptSubmitOutcome =
+  | { kind: 'pass' }
+  | { kind: 'context'; context: string[] }
+  | { kind: 'drop'; drop: string }
+
 async function handlePromptSubmit(
   engine: EngineInterface,
   state: RuntimeState,
   event: { text: string; origin: { kind: string }; command?: unknown; context?: readonly string[] },
-): Promise<string[] | undefined> {
-  if (!isPersonPrompt(event.origin.kind)) return undefined
+): Promise<PromptSubmitOutcome> {
+  if (!isPersonPrompt(event.origin.kind)) return { kind: 'pass' }
   try {
     const surfaces = await engine.session.surfaces()
-    if (!Array.isArray(surfaces) || surfaces.length === 0) return undefined
+    if (!Array.isArray(surfaces) || surfaces.length === 0) return { kind: 'pass' }
     const sessionId = await engine.session.id()
-    if (await isBuiltinRegistered(engine, state, sessionId)) return undefined
+    if (await isBuiltinRegistered(engine, state, sessionId)) return { kind: 'pass' }
+
+    if (event.command === undefined) {
+      const normalized = event.text.trim().normalize('NFKC')
+      if (/^[0-9]$/.test(normalized)) {
+        const sessions = readSessions(await engine.store.get('sessions'))
+        const entry = findSession(sessions, sessionId)
+        let view: StoredView | null = entry?.view ?? null
+        if (isUnattendedInFlight(view ?? undefined, sessionId, state.inFlightExplain)) {
+          view = await cleanupUnattendedView(engine, state, sessionId)
+        }
+        if (view !== null) {
+          const userType = await engine.env.get('USER_TYPE').catch(() => undefined)
+          const showAbout = userType !== 'external'
+          const isAboutOpen = showAbout && view.kind === 'offer' && state.aboutOpen.get(sessionId) === aboutKeyOf(view)
+          const matched = viewActions(view, { showAbout, isAboutOpen }).find((action) => action.hotkey === normalized)
+          if (matched) {
+            const surface = surfaces.includes('desktop') ? 'desktop' : (surfaces[0] ?? 'desktop')
+            const tag: NoteTag = entry?.tag ?? DEFAULT_TAG
+            void runViewAction(engine, state, { sessionId, surface, tag, view }, matched.id)
+            return {
+              kind: 'drop',
+              drop: `heads-up：已按「${matched.label}」。只发送一个数字会按下提示上的对应按钮，不会发给 Claude。`,
+            }
+          }
+        }
+      }
+    }
 
     const prevCount = state.pendingPrompts.get(sessionId)?.count ?? 0
     state.pendingPrompts.set(sessionId, { origin: event.origin.kind, count: prevCount + 1 })
@@ -626,12 +747,12 @@ async function handlePromptSubmit(
       && isBandWatched(surfaces, state.seenSurfaces, event.origin.kind === 'bridge')
     ) {
       const isCloud = await isCloudSession(engine)
-      return [...(event.context ?? []), switchNote(isCloud ? 'cloud' : 'app')]
+      return { kind: 'context', context: [...(event.context ?? []), switchNote(isCloud ? 'cloud' : 'app')] }
     }
   } catch {
     // Never fail user prompt submission.
   }
-  return undefined
+  return { kind: 'pass' }
 }
 
 async function handleDetach(engine: EngineInterface, state: RuntimeState): Promise<void> {
@@ -698,105 +819,45 @@ async function handleRenderAbovePrompt(
   let body: ReturnType<typeof renderOffer> | null = null
 
   if (view !== null) {
+    let clicked = false
+    const dispatchAction = (ctx: ViewActionContext) => (actionId: ViewActionId) => {
+      if (actionId !== 'toggle_about') {
+        if (clicked) return
+        clicked = true
+      }
+      void runViewAction(engine, state, ctx, actionId)
+    }
+
     if (view.kind === 'explaining') {
       body = renderExplaining(ui)
     } else if (view.kind === 'failed') {
-      let clicked = false
-      body = renderFailed(ui, () => {
-        if (clicked) return
-        clicked = true
-        void clearView(engine, sessionId)
-      })
+      body = renderFailed(ui, view, dispatchAction({ sessionId, surface, tag, view }))
     } else if (view.kind === 'asked') {
-      let clicked = false
-      const once = (fn: () => void) => () => {
-        if (clicked) return
-        clicked = true
-        state.askedTimers.get(sessionId)?.cancel()
-        state.askedTimers.delete(sessionId)
-        fn()
-      }
-      const dismissWithReset = (action: () => Promise<void>) => once(() => {
-        void resetBackoff(engine).then(action)
-      })
-      const line = view.line
       body = renderAsked(ui, {
-        isExplained: view.iteration !== undefined,
-        handlers: {
-          onHelpful: dismissWithReset(() => markKnownAndClear(engine, sessionId, line)),
-          onNotRelevant: view.iteration === undefined ? dismissWithReset(() => clearView(engine, sessionId)) : undefined,
-          onNotUnderstood: dismissWithReset(() => clearView(engine, sessionId)),
-          onDismiss: once(() => { void expireAsked(engine, state, sessionId) }),
-        },
+        view,
+        onAction: dispatchAction({ sessionId, surface, tag, view }),
       })
     } else if (view.kind === 'explained') {
-      let clicked = false
-      const once = (fn: () => void) => () => {
-        if (clicked) return
-        clicked = true
-        fn()
-      }
-      const line = view.line
-      const iteration = view.iteration
       const parsedCards = parseExplanation(view.text)
       const cards = fitCards(parsedCards, props.bodyColumns)
       body = renderExplained(ui, {
         tag,
-        line,
+        view,
         cards,
         surface,
-        handlers: props.hasSurvey ? null : {
-          onUnderstood: once(() => {
-            void resetBackoff(engine).then(() => markKnownAndClear(engine, sessionId, line))
-          }),
-          onChat: once(() => {
-            void respondInMainSession(engine, state, sessionId, surface, line, parsedCards, tag)
-          }),
-          onDismiss: once(() => {
-            void resetBackoff(engine).then(() => enterAsked(engine, state, sessionId, line, iteration))
-          }),
-        },
+        onAction: props.hasSurvey ? null : dispatchAction({ sessionId, surface, tag, view, parsedCards }),
       })
     } else if (view.kind === 'offer') {
-      let clicked = false
-      const once = (fn: () => void) => () => {
-        if (clicked) return
-        clicked = true
-        fn()
-      }
-      const line = view.line
-      const pregenerated = view.explanation
       const aboutKey = aboutKeyOf(view)
       const aboutOpenValue = state.aboutOpen.get(sessionId)
       const showAbout = !isExternal
       body = renderOffer(ui, {
         tag,
-        line,
+        view,
         surface,
         showAbout,
         isAboutOpen: showAbout && aboutOpenValue === aboutKey,
-        handlers: {
-          onLearnMore: once(() => {
-            void resetBackoff(engine).then(() => {
-              if (pregenerated !== undefined && parseExplanation(pregenerated).length > 0) {
-                return showExplained(engine, state, sessionId, line, pregenerated, 1)
-              }
-              return explainFallback(engine, state, sessionId, line)
-            })
-          }),
-          onKnown: once(() => {
-            void resetBackoff(engine).then(() => markKnownAndClear(engine, sessionId, line))
-          }),
-          onToggleAbout: showAbout
-            ? () => {
-                toggleAboutOpen(state, sessionId, aboutKey)
-                engine.ui.invalidate('ui.render')
-              }
-            : undefined,
-          onDismiss: once(() => {
-            void resetBackoff(engine).then(() => enterAsked(engine, state, sessionId, line))
-          }),
-        },
+        onAction: dispatchAction({ sessionId, surface, tag, view }),
       })
     }
   }
@@ -812,8 +873,9 @@ export function register(on: On) {
   const state = createRuntimeState()
 
   on('prompt.submit', async ($, e, next) => {
-    const nextContext = await handlePromptSubmit($, state, e)
-    return next(nextContext === undefined ? e : { ...e, context: nextContext })
+    const outcome = await handlePromptSubmit($, state, e)
+    if (outcome.kind === 'drop') return { drop: outcome.drop }
+    return next(outcome.kind === 'context' ? { ...e, context: outcome.context } : e)
   })
 
   on('turn.step', async function* ($, e, next) {
