@@ -1780,7 +1780,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     const result = await next(e)
     await startDirectorTools($, tools)
     if (e.isInteractive && relay) startRemoteRelay($, relay)
-    if (e.isInteractive) $.clock.after(0, async () => {
+    if (e.isInteractive || (push && await $.env.get('CLAUDE_CODE_ENTRYPOINT') === 'claude-desktop')) $.clock.after(0, async () => {
       if (state.script && state.leaving) await bindSession($, state, await $.session.id())
       else {
         state.leaving = false

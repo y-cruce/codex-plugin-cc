@@ -101,7 +101,8 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
     session: { surfaces: async () => options.surfaces ?? ["terminal"], cwd: async () => "/work", id: async () => { if (options.sessionRead) await options.sessionRead(); return sessionId; }, usage: async () => ({ startedAt }),
       ...(options.version ? { version: async () => ({ version: options.version }) } : {}),
       messages: async () => options.messages ?? [], ...(options.send && { send: options.send }) },
-    env: { get: async (name) => name === "TMPDIR" ? options.tmpdir ?? "/tmp" : "/home/test" },
+    env: { get: async (name) => name === "CLAUDE_CODE_ENTRYPOINT" ? options.entrypoint
+      : name === "TMPDIR" ? options.tmpdir ?? "/tmp" : "/home/test" },
     clock: { now: async () => { if (options.clockNow) await options.clockNow(); return now; }, sleep: clockSleep, every: (ms, fn) => { timers.set(ms, fn); return { cancel: () => timers.delete(ms) }; }, after: (_ms, fn) => setImmediate(() => { if (!options.unloaded?.()) fn(); }) },
     store: { get: async (key) => { if (options.storeRead) await options.storeRead(key); return stored.get(key); }, set: async (key, value) => {
       if (options.storeWrite) await options.storeWrite(key, value);
@@ -2505,6 +2506,27 @@ test("supportsMidTurnSubmit requires Claude Code 2.1.335 or newer", () => {
     assert.equal(supportsMidTurnSubmit(version), expected, String(version));
   }
 });
+
+for (const [entrypoint, starts] of [["claude-desktop", true], ["sdk-ts", false]]) {
+  test(`non-interactive reload in ${entrypoint} ${starts ? "starts" : "defers"} polling without a turn or render`, async (t) => {
+    isolateTestEnvironment(t);
+    const sessionId = "idle-reload";
+    const submitted = [];
+    const pane = await paneHarness(new Map(), undefined, sessionId, {
+      entrypoint, push: true, version: "2.1.341", isInteractive: false, surfaces: [],
+      submit: async (args) => { submitted.push(args); return {}; },
+    });
+    assert.equal(pane.timers.has(2000), starts);
+    const job = { ...pane.files.get(pane.jobPath), status: "completed" };
+    const stateDir = path.join(process.env.CLAUDE_PLUGIN_DATA, "state", "main");
+    const event = directorEvent(job, "job.completed", {}, stateDir);
+    new DirectorPublisher().publish(job, "job.completed", {}, stateDir);
+    await pane.tick();
+    if (starts) await waitFor(() => wasDelivered(event), "idle completion accepted", 2000);
+    await pane.tick();
+    assert.deepEqual(submitted, starts ? [{ text: event.text, wait: false }] : []);
+  });
+}
 
 test("mod-native async push delivers a completion queued by both pane reconciliation and the outbox once", async (t) => {
   for (const [name, directorAgentId] of [["main session", undefined], ["subagent", "agent-completion"]]) {
