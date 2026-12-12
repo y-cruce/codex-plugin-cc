@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { resolveStateDir } from "./state.mjs";
+import { pluginDataRoot, resolveStateDir } from "./state.mjs";
 import { canonicalWorkspaceRoot, jobIndexPath, legacyJobHistoryPaths, threadIndexPath, threadRecordPaths } from "./thread-records.mjs";
 
 // resolveStateDir does a synchronous realpath and a hash on every call, and the
@@ -9,7 +9,7 @@ import { canonicalWorkspaceRoot, jobIndexPath, legacyJobHistoryPaths, threadInde
 // data directory because that is what the state directory hangs off.
 const STATE_DIRS = new Map();
 export function stateDirFor(cwd) {
-  const key = `${process.env.CLAUDE_PLUGIN_DATA ?? ""}\0${path.resolve(cwd)}`;
+  const key = `${pluginDataRoot() ?? ""}\0${path.resolve(cwd)}`;
   if (!STATE_DIRS.has(key)) STATE_DIRS.set(key, resolveStateDir(cwd));
   return STATE_DIRS.get(key);
 }

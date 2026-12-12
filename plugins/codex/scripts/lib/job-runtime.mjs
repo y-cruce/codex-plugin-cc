@@ -3,7 +3,7 @@ import path from "node:path";
 import { JobEventStore, readHistory, readLegacyHistory, readRecordHistory, resolveLiveViewPath, cursorFor, cleanupHistory, historyHasTerminalEventAt } from "./job-event-store.mjs";
 import { createCanonicalEvent } from "./executor-events.mjs";
 import { createLiveView, applyJobEvent, briefOf, jobConfig } from "./job-event-model.mjs";
-import { readStoredJob, ownerProcessAlive } from "./job-control.mjs";
+import { checkJobLiveness, readStoredJob, ownerProcessAlive } from "./job-control.mjs";
 import { resolveJobHistory, stateDirFor } from "./history-resolver.mjs";
 import { resolveStateDir, writeJobFile, upsertJob } from "./state.mjs";
 import { bindProvisionalDispatch, bufferProvisionalEvent, createProvisionalDispatch, failProvisionalDispatch,
@@ -127,21 +127,21 @@ export class JobRuntime {
     }
   }
 
-  async reconcileThreadRecords(cwd) {
+  async reconcileThreadRecords(cwd, target = null) {
     const stateDir = resolveStateDir(cwd);
     const root = path.join(stateDir, "thread-records");
-    let records;
-    try { records = await fs.readdir(root, { withFileTypes: true }); }
-    catch (error) { if (error.code === "ENOENT") return; throw error; }
-    for (const record of records) {
-      if (!record.isDirectory()) continue;
-      const recordId = record.name;
+    let recordIds;
+    try {
+      recordIds = target ? [target.recordId] : (await fs.readdir(root, { withFileTypes: true }))
+        .filter(record => record.isDirectory()).map(record => record.name);
+    } catch (error) { if (error.code === "ENOENT") return; throw error; }
+    for (const recordId of recordIds) {
       try {
         let manifest;
         try { manifest = JSON.parse(await fs.readFile(path.join(root, recordId, "manifest.json"), "utf8")); }
         catch (error) { if (error.code === "ENOENT") continue; throw error; }
         const roundId = manifest?.activeRoundId;
-        if (!roundId) continue;
+        if (!roundId || (target && target.roundId !== roundId)) continue;
         const workspaceRoot = manifest.workspaceRoot ?? cwd;
         const key = `${workspaceRoot}\0${roundId}`;
         if (this.jobs.has(key)) continue;
@@ -165,7 +165,8 @@ export class JobRuntime {
         }
         try {
           if (entry.store.snapshot.activeRoundId !== roundId) continue;
-          const latest = readStoredJob(workspaceRoot, roundId) ?? stored;
+          let latest = readStoredJob(workspaceRoot, roundId) ?? stored;
+          if (latest?.executor === "acp") latest = checkJobLiveness(workspaceRoot, latest, null, new Map());
           if (latest && !terminal(latest.status) && ownerProcessAlive(latest.pid) !== false) continue;
           entry.job = latest && terminal(latest.status)
             ? { ...latest, id: roundId, workspaceRoot, recordId, roundId, threadId: manifest.threadId ?? latest.threadId ?? null }

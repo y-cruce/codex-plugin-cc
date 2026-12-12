@@ -2,8 +2,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { resolveJobHistoryAtStateDir } from "./history-resolver.mjs";
-import { resolveStateDir, resolveStateDirAtWorkspaceRoot } from "./state.mjs";
+import { resolveStateDir, resolveStateDirAtWorkspaceRoot, withObservedStore } from "./state.mjs";
 import { threadRecordPaths } from "./thread-records.mjs";
+import { JobRuntime } from "./job-runtime.mjs";
 import { checkJobLiveness } from "./job-control.mjs";
 import { DirectorPublisher, continuedSession, deliveryRoot } from "./director-delivery.mjs";
 
@@ -76,8 +77,12 @@ export async function observationJobs(stateDir, { concurrency = 1, since = 0 } =
   return [...jobs.values()];
 }
 
-export async function observationThreads(stateDir, { finishedAfter, sessionId = process.env.CODEX_COMPANION_SESSION_ID } =
-  /** @type {{ finishedAfter?: number, sessionId?: string }} */ ({})) {
+/** @param {string} stateDir @param {{ finishedAfter?: number, sessionId?: string }} [options] */
+export function observationThreads(stateDir, options = {}) {
+  return withObservedStore(stateDir, () => listThreads(stateDir, options));
+}
+
+async function listThreads(stateDir, { finishedAfter = undefined, sessionId = process.env.CODEX_COMPANION_SESSION_ID }) {
   const threads = new Map();
   const jobs = await observationJobs(stateDir);
   const producers = new Map(jobs.map(({ job }) => [job.id, job.directorPush === true]));
@@ -86,11 +91,13 @@ export async function observationThreads(stateDir, { finishedAfter, sessionId = 
   const liveJobs = new Set(jobs.filter(entry => entry.hasJobFile === true &&
     ["running", "queued"].includes(entry.job.status)).map(entry => entry.job.id));
   for (const entry of jobs) {
-    const ownedAcp = entry.hasJobFile && entry.job.executor === "acp" && sessionId && entry.job.sessionId === sessionId;
-    const ownStore = entry.job.workspaceRoot && path.resolve(stateDir) === path.resolve(resolveStateDirAtWorkspaceRoot(entry.job.workspaceRoot));
+    const acp = entry.hasJobFile && entry.job.executor === "acp";
+    const ownedAcp = acp && sessionId && entry.job.sessionId === sessionId;
+    const ownStore = acp && entry.job.workspaceRoot && path.resolve(stateDir) === path.resolve(resolveStateDirAtWorkspaceRoot(entry.job.workspaceRoot));
+    const persisted = ownStore && (ownedAcp || entry.job.status === "failed");
     entry.job = checkJobLiveness(entry.job.workspaceRoot, entry.job, null, new Map(), { persist: Boolean(ownedAcp && ownStore) });
-    if (ownedAcp && entry.job.status === "failed" && entry.job.errorMessage === "owner process exited") {
-      director.publish(entry.job, "job.failed", {}, stateDir);
+    if (persisted && entry.job.status === "failed" && entry.job.errorMessage === "owner process exited") {
+      if (ownedAcp) director.publish(entry.job, "job.failed", {}, stateDir);
       endedOwners.set(entry.job.id, entry.job);
     }
   }
@@ -146,6 +153,13 @@ export async function observationThreads(stateDir, { finishedAfter, sessionId = 
     if (!view || !manifest) continue;
     const jobId = view.activeRoundId ?? view.latestRoundId ?? view.jobId;
     const endedOwner = endedOwners.get(jobId);
+    // An ACP worker owns its runtime. Once it exits there may be no broker
+    // sweep, even when a status check already persisted the failure.
+    if (endedOwner && manifest.activeRoundId === jobId) {
+      const runtime = new JobRuntime();
+      try { await runtime.reconcileThreadRecords(endedOwner.workspaceRoot, { recordId: history.recordId, roundId: jobId }); }
+      finally { await runtime.close(); }
+    }
     threads.set(history.recordId, { thread: {
       id: history.recordId,
       recordId: history.recordId,

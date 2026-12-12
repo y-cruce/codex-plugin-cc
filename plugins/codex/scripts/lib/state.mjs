@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,7 +10,7 @@ import { jobForPersistence } from "./persisted-result.mjs";
 import { liveJob, pruneThreadRecords } from "./thread-record-retention.mjs";
 
 const STATE_VERSION = 1;
-const PLUGIN_DATA_ENV = "CLAUDE_PLUGIN_DATA";
+const observedDataDir = new AsyncLocalStorage();
 const FALLBACK_STATE_ROOT_DIR = path.join(os.tmpdir(), "codex-companion");
 const STATE_FILE_NAME = "state.json";
 const JOBS_DIR_NAME = "jobs";
@@ -30,6 +31,18 @@ function defaultState() {
   };
 }
 
+export function pluginDataRoot() {
+  return process.env.CLAUDE_PLUGIN_DATA || observedDataDir.getStore();
+}
+
+// The pane can discover an installed store without CLAUDE_PLUGIN_DATA. Keep
+// the job, state index and history in that store for this observation only.
+export function withObservedStore(stateDir, observe) {
+  const root = path.dirname(stateDir);
+  if (pluginDataRoot() || path.basename(root) !== "state") return observe();
+  return observedDataDir.run(path.dirname(root), observe);
+}
+
 export function resolveStateDir(cwd) {
   const workspaceRoot = resolveWorkspaceRoot(cwd);
   return resolveStateDirAtWorkspaceRoot(workspaceRoot);
@@ -47,7 +60,7 @@ export function resolveStateDirAtWorkspaceRoot(workspaceRoot) {
   const slugSource = path.basename(workspaceRoot) || "workspace";
   const slug = slugSource.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "workspace";
   const hash = createHash("sha256").update(canonicalWorkspaceRoot).digest("hex").slice(0, 16);
-  const pluginDataDir = process.env[PLUGIN_DATA_ENV];
+  const pluginDataDir = pluginDataRoot();
   const stateRoot = pluginDataDir ? path.join(pluginDataDir, "state") : FALLBACK_STATE_ROOT_DIR;
   return path.join(stateRoot, `${slug}-${hash}`);
 }

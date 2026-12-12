@@ -4,10 +4,12 @@ import net from "node:net";
 import os from "node:os";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { listJobs, readJobFile, resolveJobFile, resolveStateDir, writeJobFile, upsertJob } from "../plugins/codex/scripts/lib/state.mjs";
-import { JobEventStore } from "../plugins/codex/scripts/lib/job-event-store.mjs";
+import { JobRuntime } from "../plugins/codex/scripts/lib/job-runtime.mjs";
+import { resolveJobHistory } from "../plugins/codex/scripts/lib/history-resolver.mjs";
+import { JobEventStore, readHistory } from "../plugins/codex/scripts/lib/job-event-store.mjs";
 import { observationThreads } from "../plugins/codex/scripts/lib/observation-paths.mjs";
 import { deliveryRoot, pendingEvents } from "../plugins/codex/scripts/lib/director-delivery.mjs";
 import { ObservationClient } from "../plugins/codex/scripts/lib/observation-client.mjs";
@@ -133,20 +135,74 @@ test("observation keeps a job's endpoint when broker.json and fallback options n
 });
 
 test("pane polling publishes a dead ACP owner's failure once to its owning director session", async (t) => {
-  isolateTestEnvironment(t);
-  const cwd = makeTempDir(), stateDir = resolveStateDir(cwd);
+  const { cwd, config, cli } = await setup(t);
+  process.env.CLAUDE_PLUGIN_DATA = path.join(config, "plugins", "data", "codex-market");
+  const stateDir = resolveStateDir(cwd);
   const job = { id: "dead-acp", status: "running", executor: "acp", pid: 2147483647,
     workspaceRoot: cwd, sessionId: "owner", directorPush: true };
   writeJobFile(cwd, job.id, job);
   upsertJob(cwd, job);
   await observationThreads(stateDir, { sessionId: "someone-else" });
   assert.equal(pendingEvents(deliveryRoot(stateDir), "owner").length, 0);
-  for (let i = 0; i < 2; i++) await observationThreads(stateDir, { sessionId: "owner" });
+  // The pane supplies the session id but discovers the store without CLAUDE_PLUGIN_DATA.
+  const poll = await cli(["threads", "--json"], { CODEX_COMPANION_SESSION_ID: "owner" });
+  assert.equal(poll.code, 0, poll.stderr);
+  const { endedAt } = JSON.parse(poll.stdout).threads[0];
+  assert.equal(readJobFile(resolveJobFile(cwd, job.id)).completedAt, endedAt);
+  await observationThreads(stateDir, { sessionId: "owner" });
   const events = pendingEvents(deliveryRoot(stateDir), "owner");
   assert.equal(events.length, 1);
   assert.match(events[0].text, /job.failed: owner process exited/);
   assert.equal(readJobFile(resolveJobFile(cwd, job.id)).status, "failed");
-  assert.equal(listJobs(cwd).find(value => value.id === job.id).status, "failed");
+  const indexed = listJobs(cwd).find(value => value.id === job.id);
+  assert.equal(indexed.status, "failed");
+  assert.equal(indexed.completedAt, endedAt);
+});
+
+test("pane reconciliation closes a stale ACP round at the job's original owner-exit time", async (t) => {
+  isolateTestEnvironment(t);
+  const cwd = fs.realpathSync(makeTempDir()), stateDir = resolveStateDir(cwd);
+  const pid = spawnSync(process.execPath, ["-e", ""]).pid;
+  const job = { id: "resumed", workspaceRoot: cwd, sessionId: "owner", executor: "acp", pid,
+    status: "running", startedAt: "2026-12-11T15:13:37.000Z", request: { executorCommand: "freehand" } };
+  const seed = new JobRuntime();
+  const owner = {};
+  try {
+    for (const id of ["first", job.id]) {
+      writeJobFile(cwd, id, { ...job, id });
+      await seed.register(owner, cwd, id);
+      await seed.bind(owner, cwd, id, "thread");
+      if (id === "first") {
+        writeJobFile(cwd, id, { ...job, id, status: "completed", completedAt: job.startedAt });
+        await seed.finish(cwd, id);
+      }
+    }
+  } finally { await seed.close(); }
+  const location = await resolveJobHistory(cwd, job.id);
+  const lock = path.join(location.directory, "writer.lock");
+  fs.writeFileSync(lock, JSON.stringify({ pid, nonce: "stale" }));
+  const completedAt = "2026-12-11T15:16:37.000Z";
+  const failed = { ...job, status: "failed", pid: null, errorMessage: "owner process exited", completedAt };
+  const file = writeJobFile(cwd, job.id, failed);
+  upsertJob(cwd, failed);
+
+  const poll = () => observationThreads(stateDir, { sessionId: "owner", finishedAfter: Date.parse(completedAt) });
+  assert.deepEqual(await poll(), []);
+  assert.equal(fs.existsSync(lock), false);
+  assert.equal(readJobFile(location.manifest).activeRoundId, null);
+  const view = readJobFile(location.liveView), receipt = readJobFile(location.roundReceipt);
+  assert.equal(view.status, "failed");
+  assert.equal(view.endedAt, completedAt);
+  assert.equal(view.activeRoundId, null);
+  assert.equal(receipt.status, "failed");
+  assert.equal(receipt.job.status, "failed");
+  assert.equal(receipt.endedAt, completedAt);
+  assert.deepEqual(await poll(), []);
+  const { events } = await readHistory(cwd, job.id);
+  assert.deepEqual(events.map(event => event.type), ["job.started", "job.failed"]);
+  assert.equal(events.at(-1).payload.completedAt, completedAt);
+  assert.equal(readJobFile(file).completedAt, completedAt);
+  assert.equal(listJobs(cwd)[0].completedAt, completedAt);
 });
 
 test("pane listing and replay do not sweep unrelated workspace histories", async (t) => {
