@@ -13,6 +13,7 @@ they already have.
 - `/codex:adversarial-review` for a steerable challenge review
 - `/codex:transfer`, `/codex:status`, `/codex:result`, `/codex:answer`, `/codex:message`, and `/codex:cancel` to hand off sessions and steer or manage background jobs
 - delegation itself is driven by the [code-director](https://github.com/y-cruce/code-director) workflow: it starts a Codex task through the companion and leaves it running, while the `task-pane` mod watches every job of the session, draws its live trace and raises the events the director must act on
+- `heads-up`, a second plugin in the same marketplace that brings Claude Code's built-in *You should know* notes to Claude Desktop
 
 ## Requirements
 
@@ -69,6 +70,34 @@ One simple first run is:
 /codex:status
 /codex:result
 ```
+
+## heads-up for Claude Desktop
+
+The marketplace also ships `heads-up`. It brings the built-in *You should know* notes to
+Claude Desktop, where the built-in plugin never registers: Desktop passes its OAuth token in
+the environment together with a Max subscription type, and that combination fails the
+built-in plugin's availability check.
+
+Every six steps of a main-thread turn, a background request asks the model whether there is
+something you are likely to miss. When there is, a note appears above the prompt with its
+explanation already written, so **Learn more** opens at once without another request.
+
+```bash
+/plugin install heads-up@y-cruce-codex
+/reload-plugins
+```
+
+- The buttons follow the built-in plugin: 了解更多 / 已经知道 / 这是什么 / 关闭 on a note,
+  明白了 / 在主对话继续聊 / 关闭 on an explanation, and a feedback row for 20 seconds after
+  you close one. 在主对话继续聊 puts the note into the prompt box as a quote.
+- Keyboard: send a prompt that is exactly one digit to press the button with that number
+  (the prompt is not sent to Claude), or click the note's row and press the digit.
+- A note you ignore clears after two prompts, and checks back off after several ignored
+  notes in a row.
+- In a session where the built-in plugin is registered, `heads-up` stays silent, so the two
+  never show together.
+- The background request runs at the session's own effort, like the built-in plugin's.
+- Set `HEADS_UP_DEBUG=1` to show a line with the latest checks.
 
 ## Usage
 
