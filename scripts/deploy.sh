@@ -73,6 +73,21 @@ if [ "$BRANCH" != "main" ]; then
 fi
 
 echo "── install"
+CLAUDE_DIR="${CLAUDE_HOME:-$HOME/.claude}"
+INSTALLED_FILE="$CLAUDE_DIR/plugins/installed_plugins.json"
+CACHE_ROOT="$CLAUDE_DIR/plugins/cache/y-cruce-codex"
+
+is_installed() {
+  local plugin_id="$1"
+  [ -f "$INSTALLED_FILE" ] || return 1
+  node -e '
+    const fs = require("node:fs");
+    const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    const entries = data?.plugins?.[process.argv[2]];
+    process.exit(Array.isArray(entries) && entries.length > 0 ? 0 : 1);
+  ' "$INSTALLED_FILE" "$plugin_id"
+}
+
 claude plugin update codex@y-cruce-codex
 
 # Claude Code runs `npm ci --ignore-scripts` for the plugin's dependencies and
@@ -80,7 +95,7 @@ claude plugin update codex@y-cruce-codex
 # still leave a cache with no node_modules. The ACP driver imports its SDK at the
 # top, so the next qoder dispatch dies on a missing package while the release
 # looks clean. Check the copy it just installed, repair it, and prove it loads.
-CACHE="${CLAUDE_HOME:-$HOME/.claude}/plugins/cache/y-cruce-codex/codex/$VERSION"
+CACHE="$CACHE_ROOT/codex/$VERSION"
 if [ ! -d "$CACHE" ]; then
   echo "no installed copy at $CACHE" >&2
   exit 1
@@ -90,6 +105,17 @@ if [ ! -f "$CACHE/node_modules/.package-lock.json" ]; then
   (cd "$CACHE" && npm ci --ignore-scripts)
 fi
 node --input-type=module -e "await import('file://$CACHE/scripts/lib/executors/acp-driver.mjs')"
+
+if is_installed "heads-up@y-cruce-codex"; then
+  claude plugin update heads-up@y-cruce-codex
+  HEADS_UP_CACHE="$CACHE_ROOT/heads-up/$VERSION"
+  if [ ! -d "$HEADS_UP_CACHE" ]; then
+    echo "no installed copy at $HEADS_UP_CACHE" >&2
+    exit 1
+  fi
+else
+  echo "   heads-up@y-cruce-codex not installed yet; skipping update (install with: claude plugin install heads-up@y-cruce-codex)"
+fi
 
 echo
 echo "$(git log --oneline -1)"

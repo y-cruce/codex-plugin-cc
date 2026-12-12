@@ -12,6 +12,6 @@
   },
   "include": [
     ".claude/types/claude-code.d.ts",
-    "plugins/codex/hooks/**/*.ts"
+    "plugins/*/hooks/**/*.ts"
   ]
 }

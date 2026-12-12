@@ -40,6 +40,10 @@ function makeVersionFixture() {
     name: "codex",
     version: "1.0.2"
   });
+  writeJson(path.join(root, "plugins", "heads-up", ".claude-plugin", "plugin.json"), {
+    name: "heads-up",
+    version: "1.0.2"
+  });
   writeJson(path.join(root, ".claude-plugin", "marketplace.json"), {
     metadata: {
       version: "1.0.2"
@@ -47,7 +51,13 @@ function makeVersionFixture() {
     plugins: [
       {
         name: "codex",
-        version: "1.0.2"
+        version: "1.0.2",
+        source: "./plugins/codex"
+      },
+      {
+        name: "heads-up",
+        version: "1.0.2",
+        source: "./plugins/heads-up"
       }
     ]
   });
@@ -67,8 +77,10 @@ test("bump-version updates every release manifest", () => {
   assert.equal(readJson(path.join(root, "package-lock.json")).version, "1.2.3");
   assert.equal(readJson(path.join(root, "package-lock.json")).packages[""].version, "1.2.3");
   assert.equal(readJson(path.join(root, "plugins", "codex", ".claude-plugin", "plugin.json")).version, "1.2.3");
+  assert.equal(readJson(path.join(root, "plugins", "heads-up", ".claude-plugin", "plugin.json")).version, "1.2.3");
   assert.equal(readJson(path.join(root, ".claude-plugin", "marketplace.json")).metadata.version, "1.2.3");
   assert.equal(readJson(path.join(root, ".claude-plugin", "marketplace.json")).plugins[0].version, "1.2.3");
+  assert.equal(readJson(path.join(root, ".claude-plugin", "marketplace.json")).plugins[1].version, "1.2.3");
 });
 
 test("bump-version check mode reports stale metadata", () => {
@@ -84,7 +96,9 @@ test("bump-version check mode reports stale metadata", () => {
 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /plugins\/codex\/\.claude-plugin\/plugin\.json version/);
+  assert.match(result.stderr, /plugins\/heads-up\/\.claude-plugin\/plugin\.json version/);
   assert.match(result.stderr, /\.claude-plugin\/marketplace\.json metadata\.version/);
+  assert.match(result.stderr, /\.claude-plugin\/marketplace\.json plugins\[heads-up\]\.version/);
 });
 
 test("the plugin root declares the runtime dependencies the installed copy imports", () => {

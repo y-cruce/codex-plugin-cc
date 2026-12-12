@@ -1,0 +1,6 @@
+{
+  "description": "Heads up side-observer above the prompt.",
+  "modules": [
+    "./register.ts"
+  ]
+}

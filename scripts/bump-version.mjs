@@ -4,73 +4,93 @@ import path from "node:path";
 import process from "node:process";
 
 const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const MARKETPLACE_FILE = ".claude-plugin/marketplace.json";
 
-const TARGETS = [
-  {
-    file: "package.json",
-    values: [
-      {
-        label: "version",
-        get: (json) => json.version,
-        set: (json, version) => {
-          json.version = version;
-        }
-      }
-    ]
-  },
-  {
-    file: "package-lock.json",
-    values: [
-      {
-        label: "version",
-        get: (json) => json.version,
-        set: (json, version) => {
-          json.version = version;
-        }
-      },
-      {
-        label: "packages[\"\"].version",
-        get: (json) => json.packages?.[""]?.version,
-        set: (json, version) => {
-          requireObject(json.packages?.[""], "package-lock.json packages[\"\"]");
-          json.packages[""].version = version;
-        }
-      }
-    ]
-  },
-  {
-    file: "plugins/codex/.claude-plugin/plugin.json",
-    values: [
-      {
-        label: "version",
-        get: (json) => json.version,
-        set: (json, version) => {
-          json.version = version;
-        }
-      }
-    ]
-  },
-  {
-    file: ".claude-plugin/marketplace.json",
-    values: [
-      {
-        label: "metadata.version",
-        get: (json) => json.metadata?.version,
-        set: (json, version) => {
-          requireObject(json.metadata, ".claude-plugin/marketplace.json metadata");
-          json.metadata.version = version;
-        }
-      },
-      {
-        label: "plugins[codex].version",
-        get: (json) => findMarketplacePlugin(json).version,
-        set: (json, version) => {
-          findMarketplacePlugin(json).version = version;
-        }
-      }
-    ]
+function buildTargets(root) {
+  const marketplace = readJson(root, MARKETPLACE_FILE);
+  if (!Array.isArray(marketplace.plugins) || marketplace.plugins.length === 0) {
+    throw new Error(`Expected ${MARKETPLACE_FILE} plugins to be a non-empty array.`);
   }
-];
+
+  const plugins = marketplace.plugins.map((entry, index) => {
+    requireObject(entry, `${MARKETPLACE_FILE} plugins[${index}]`);
+    if (typeof entry.name !== "string" || entry.name.trim() === "") {
+      throw new Error(`Expected ${MARKETPLACE_FILE} plugins[${index}].name to be a non-empty string.`);
+    }
+    const source = typeof entry.source === "string" && entry.source.trim() !== ""
+      ? entry.source
+      : `./plugins/${entry.name}`;
+    const manifestFile = path.posix.join(source.replace(/^\.\//, ""), ".claude-plugin", "plugin.json");
+    return { name: entry.name, manifestFile };
+  });
+
+  return [
+    {
+      file: "package.json",
+      values: [
+        {
+          label: "version",
+          get: (json) => json.version,
+          set: (json, version) => {
+            json.version = version;
+          }
+        }
+      ]
+    },
+    {
+      file: "package-lock.json",
+      values: [
+        {
+          label: "version",
+          get: (json) => json.version,
+          set: (json, version) => {
+            json.version = version;
+          }
+        },
+        {
+          label: "packages[\"\"].version",
+          get: (json) => json.packages?.[""]?.version,
+          set: (json, version) => {
+            requireObject(json.packages?.[""], "package-lock.json packages[\"\"]");
+            json.packages[""].version = version;
+          }
+        }
+      ]
+    },
+    ...plugins.map(({ manifestFile }) => ({
+      file: manifestFile,
+      values: [
+        {
+          label: "version",
+          get: (json) => json.version,
+          set: (json, version) => {
+            json.version = version;
+          }
+        }
+      ]
+    })),
+    {
+      file: MARKETPLACE_FILE,
+      values: [
+        {
+          label: "metadata.version",
+          get: (json) => json.metadata?.version,
+          set: (json, version) => {
+            requireObject(json.metadata, `${MARKETPLACE_FILE} metadata`);
+            json.metadata.version = version;
+          }
+        },
+        ...plugins.map(({ name }) => ({
+          label: `plugins[${name}].version`,
+          get: (json) => findMarketplacePlugin(json, name).version,
+          set: (json, version) => {
+            findMarketplacePlugin(json, name).version = version;
+          }
+        }))
+      ]
+    }
+  ];
+}
 
 function usage() {
   return [
@@ -131,9 +151,9 @@ function requireObject(value, label) {
   }
 }
 
-function findMarketplacePlugin(json) {
-  const plugin = json.plugins?.find((entry) => entry?.name === "codex");
-  requireObject(plugin, ".claude-plugin/marketplace.json plugins[codex]");
+function findMarketplacePlugin(json, name) {
+  const plugin = json.plugins?.find((entry) => entry?.name === name);
+  requireObject(plugin, `${MARKETPLACE_FILE} plugins[${name}]`);
   return plugin;
 }
 
@@ -159,7 +179,7 @@ function readPackageVersion(root) {
 function checkVersions(root, expectedVersion) {
   const mismatches = [];
 
-  for (const target of TARGETS) {
+  for (const target of buildTargets(root)) {
     const json = readJson(root, target.file);
     for (const value of target.values) {
       const actual = value.get(json);
@@ -175,7 +195,7 @@ function checkVersions(root, expectedVersion) {
 function bumpVersion(root, version) {
   const changedFiles = [];
 
-  for (const target of TARGETS) {
+  for (const target of buildTargets(root)) {
     const json = readJson(root, target.file);
     const before = JSON.stringify(json);
 
