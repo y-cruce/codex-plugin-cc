@@ -755,9 +755,12 @@ test("the view names the model and the effort a task runs on, and stays quiet wi
   const asked = createLiveView({ id: "job-acp", executor: "acp",
     request: { executorModel: "dfmodel", executorEffort: "xhigh" } });
   assert.deepEqual({ model: asked.model, effort: asked.effort }, { model: "dfmodel", effort: "xhigh" });
-  const settled = createLiveView({ id: "job-acp", executor: "acp", executorEffort: "max",
+  const settled = createLiveView({ id: "job-acp", executor: "acp", executorModel: "codex/gpt-6.3-astra", executorEffort: "max",
     request: { executorModel: "dfmodel", executorEffort: "xhigh" } });
-  assert.deepEqual({ model: settled.model, effort: settled.effort }, { model: "dfmodel", effort: "max" });
+  assert.deepEqual({ model: settled.model, effort: settled.effort }, { model: "codex/gpt-6.3-astra", effort: "max" });
+  const reportedDefault = createLiveView({ id: "job-acp", executor: "acp", executorModel: "gemini-4-neon",
+    request: { executorModel: null, executorEffort: null } });
+  assert.deepEqual({ model: reportedDefault.model, effort: reportedDefault.effort }, { model: "gemini-4-neon", effort: null });
   const unexposed = createLiveView({ id: "job-acp", executor: "acp", executorSessionId: "session-1",
     request: { executorEffort: "xhigh" } });
   assert.equal(unexposed.effort, null);

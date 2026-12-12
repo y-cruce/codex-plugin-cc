@@ -197,7 +197,7 @@ export async function runAcpTurn(cwd, options = {}) {
           modeId: options.modeId, modelId: options.modelId, effortId: options.effortId });
     emitProgress(options.onProgress, `ACP session ready (${session.sessionId}).`, "starting", {
       executor: "acp", executorSessionId: session.sessionId, threadId: session.sessionId, controlEndpoint: port.controlEndpoint,
-      executorEffort: session.effortId
+      executorModel: session.modelId, executorEffort: session.effortId
     });
     port.startupPhase = null;
     const prompt = options.prompt?.trim() || options.defaultPrompt || "";
@@ -218,7 +218,7 @@ export async function runAcpTurn(cwd, options = {}) {
               await port.startQueuedRound(queued, onProgress);
               emitProgress(onProgress, "Previous round completed; starting the next queued instruction.", "starting", {
                 executor: "acp", executorSessionId: session.sessionId, threadId: session.sessionId,
-                controlEndpoint: port.controlEndpoint, executorEffort: session.effortId
+                controlEndpoint: port.controlEndpoint, executorModel: session.modelId, executorEffort: session.effortId
               });
               return runRound(session.sessionId, queued.input, onProgress);
             });

@@ -591,15 +591,25 @@ export class JobRuntime {
     } finally { this.reconciling = false; }
   }
 
-  // An ACP session settles the reasoning effort with its agent after the view
-  // was made, so the record knows the rung that took effect before the view
-  // does: the tick reads that record already, and the pane was showing the
-  // requested rung until the agent answered for it.
+  // An ACP session settles its model and reasoning effort with its agent after
+  // the view was made, so the record knows what took effect before the view
+  // does: sync directly when the session binds, and keep reconciling on ticks.
   syncConfig(entry, job) {
     const config = jobConfig(job);
     if (config.model === (entry.view.model ?? null) && config.effort === (entry.view.effort ?? null)) return;
     Object.assign(entry.view, config);
     this.scheduleView(entry);
+  }
+
+  setJobConfig(socket, patch = {}) {
+    const entry = this.owners.get(socket);
+    if (!entry) return;
+    const next = { ...entry.job };
+    if (patch.executorModel) next.executorModel = patch.executorModel;
+    if (patch.executorEffort) next.executorEffort = patch.executorEffort;
+    entry.job = next;
+    if (entry.provisional) entry.provisional.job = structuredClone(next);
+    this.syncConfig(entry, next);
   }
 
   async failOwnerExited(entry, job) {

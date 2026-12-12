@@ -309,3 +309,21 @@ test("desktop messages keep a table whose cell holds a pipe in a code span", () 
   });
   assert.ok(collect(tree, (n) => n.type === "Markdown").some((n) => n.props.text === text.replace("`|y|`", "`\\|y\\|`")));
 });
+
+test("desktop task list shows model and effort when present and omits them when absent", () => {
+  const ui = fakeUi();
+  const threads = [
+    sampleView({ recordId: "rec-fh", jobId: "job-fh", label: "收尾残留记录", executor: { kind: "acp", label: "Freehand" }, model: "codex/gpt-6.3-astra", effort: null, status: "running" }),
+    sampleView({ recordId: "rec-cx", jobId: "job-cx", label: "Check diff", executor: { kind: "codex", label: "Codex" }, model: "gpt-6-astra", effort: "high", status: "completed", activeRoundId: null }),
+    sampleView({ recordId: "rec-pi", jobId: "job-pi", label: "Unknown model", executor: { kind: "acp", label: "Pi" }, model: null, effort: null, status: "failed", activeRoundId: null }),
+  ];
+  const tree = desktopPaneBody(ui, { threads, now: Date.parse("2026-12-10T01:01:30Z"), rows: 24, selected: "rec-fh", onSelect: () => {} });
+  const taskBtns = collect(tree, (n) => n.type === "Button" && n.props.key?.startsWith("codex_tab_"));
+  assert.equal(taskBtns.length, 3);
+  assert.equal(textOf(taskBtns[0]), "● 收尾残留记录 · Freehand · codex/gpt-6.3-astra · running");
+  assert.equal(taskBtns[0].props.label, "收尾残留记录 · Freehand · codex/gpt-6.3-astra · running");
+  assert.equal(textOf(taskBtns[1]), "● Check diff · Codex · gpt-6-astra high · completed");
+  assert.equal(taskBtns[1].props.label, "Check diff · Codex · gpt-6-astra high · completed");
+  assert.equal(textOf(taskBtns[2]), "● Unknown model · Pi · failed");
+  assert.equal(taskBtns[2].props.label, "Unknown model · Pi · failed");
+});

@@ -45,6 +45,31 @@ function isPiAcp(response) {
   return response?.agentInfo?.name === "pi-acp";
 }
 
+function isFreehandAcp(response) {
+  return response?.agentInfo?.name === "freehand";
+}
+
+function trimmedString(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function resolvedModelId(configOptions = [], response = null) {
+  return trimmedString(findModelOption(configOptions)?.currentValue) ??
+    trimmedString(response?.models?.currentModelId);
+}
+
+function readFreehandSessionModel(sessionId, env = process.env) {
+  if (typeof sessionId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(sessionId)) return null;
+  const home = env.HOME || os.homedir();
+  const freehandHome = env.FREEHAND_HOME || path.join(home, ".freehand");
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(freehandHome, "sessions", sessionId, "config.json"), "utf8"));
+    return trimmedString(config?.model);
+  } catch {
+    return null;
+  }
+}
+
 function nodeWritable(node) {
   return new WritableStream({
     start(controller) {
@@ -410,16 +435,22 @@ export class AcpExecutorJobPort {
 
   events() { return this.queue; }
 
-  async sessionResult(sessionId, response) {
+  async sessionResult(sessionId, response, effortId = null) {
     this.sessionId = sessionId;
-    const binding = await this.runtime.bind(this.owner, this.cwd, this.job.id, sessionId);
-    this.recordId = binding.recordId ?? this.job.id;
     this.modes = response.modes ?? null;
     this.capabilities.sessionModes = Boolean(this.modes);
     this.configOptions = response.configOptions ?? [];
-    this.activeModel = findModelOption(this.configOptions)?.currentValue || currentModelLabel(this.configOptions) || null;
+    const modelId = resolvedModelId(this.configOptions, response) ??
+      (isFreehandAcp(this.initializeResponse) ? readFreehandSessionModel(sessionId, this.env) : null);
+    this.resolvedModel = modelId;
+    this.resolvedEffort = effortId;
+    this.activeModel = modelId || currentModelLabel(this.configOptions) || null;
+    if (modelId || effortId) this.runtime.setJobConfig(this.owner, { executorModel: modelId, executorEffort: effortId });
+    const binding = await this.runtime.bind(this.owner, this.cwd, this.job.id, sessionId);
+    this.recordId = binding.recordId ?? this.job.id;
+    if (modelId || effortId) this.runtime.setJobConfig(this.owner, { executorModel: modelId, executorEffort: effortId });
     this.adapter.bindSession(sessionId, this.activeModel);
-    return { sessionId, modes: this.modes, configOptions: this.configOptions };
+    return { sessionId, modes: this.modes, configOptions: this.configOptions, modelId };
   }
 
   async bindQueuedRound(entry) {
@@ -427,8 +458,14 @@ export class AcpExecutorJobPort {
     this.startingJobId = null;
     await this.runtime.register(this.owner, this.cwd, this.job.id);
     this.job = this.runtime.jobForSocket(this.owner);
+    if (this.resolvedModel || this.resolvedEffort) {
+      this.runtime.setJobConfig(this.owner, { executorModel: this.resolvedModel, executorEffort: this.resolvedEffort });
+    }
     const binding = await this.runtime.bind(this.owner, this.cwd, this.job.id, this.sessionId, null, entry.recordId);
     this.recordId = binding.recordId;
+    if (this.resolvedModel || this.resolvedEffort) {
+      this.runtime.setJobConfig(this.owner, { executorModel: this.resolvedModel, executorEffort: this.resolvedEffort });
+    }
   }
 
   async startQueuedRound(entry, onProgress) {
@@ -552,7 +589,7 @@ export class AcpExecutorJobPort {
       : null;
     const effortId = await this.applyReasoningEffort(response.sessionId, response,
       request.effortId ?? this.effortId ?? defaultEffort);
-    return { ...await this.sessionResult(response.sessionId, response), effortId };
+    return { ...await this.sessionResult(response.sessionId, response, effortId), effortId };
   }
 
   async resumeSession(request) {
@@ -569,7 +606,7 @@ export class AcpExecutorJobPort {
     // that a dispatch had deliberately started somewhere else.
     await this.applyModel(request.sessionId, response, request.modelId ?? this.modelId);
     const effortId = await this.applyReasoningEffort(request.sessionId, response, request.effortId ?? this.effortId);
-    return { ...await this.sessionResult(request.sessionId, response), effortId };
+    return { ...await this.sessionResult(request.sessionId, response, effortId), effortId };
   }
 
   async setMode(request) {

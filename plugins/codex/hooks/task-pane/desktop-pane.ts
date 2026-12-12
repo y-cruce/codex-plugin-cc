@@ -533,12 +533,13 @@ function taskList(
       const recordId = data.recordId ?? data.jobId
       const isFocused = recordId === focusedId
       const executor = data.executor?.label ?? 'Codex'
+      const config = [data.model, data.effort].filter(Boolean).join(' ')
       const statusLabel = statusWord(data.status)
       const queued = data.queuedCount ? `${data.queuedCount} queued` : ''
       const dotColor = STATUS_DOT[data.status] ?? 'inactive'
       const stateColor = statusTextColor(data.status)
       const terminalStatus = data.status === 'queued' && queued ? queued : statusLabel
-      const accessibleLabel = [data.label, executor, data.status !== 'queued' ? queued : '', data.foreign ? 'other' : '', terminalStatus].filter(Boolean).join(' · ')
+      const accessibleLabel = [data.label, executor, config, data.status !== 'queued' ? queued : '', data.foreign ? 'other' : '', terminalStatus].filter(Boolean).join(' · ')
       const row = Text({
         wrap: 'truncate-end',
         maxLines: 1,
@@ -546,6 +547,7 @@ function taskList(
           Text({ color: dotColor, children: '● ' }),
           Text({ weight: isFocused ? 'semibold' : 'regular', dimColor: !isFocused, children: data.label }),
           Text({ dimColor: true, children: ` · ${executor}` }),
+          ...(config ? [Text({ dimColor: true, children: ` · ${config}` })] : []),
           ...(data.status !== 'queued' && queued ? [Text({ dimColor: true, children: ` · ${queued}` })] : []),
           ...(data.foreign ? [Text({ dimColor: true, children: ' · other' })] : []),
           Text({ dimColor: true, children: ' · ' }),

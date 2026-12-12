@@ -22,6 +22,7 @@ function normalizeProgressEvent(value) {
       threadId: typeof value.threadId === "string" && value.threadId.trim() ? value.threadId.trim() : null,
       turnId: typeof value.turnId === "string" && value.turnId.trim() ? value.turnId.trim() : null,
       controlEndpoint: typeof value.controlEndpoint === "string" && value.controlEndpoint.trim() ? value.controlEndpoint.trim() : null,
+      executorModel: typeof value.executorModel === "string" && value.executorModel.trim() ? value.executorModel.trim() : null,
       executorEffort: typeof value.executorEffort === "string" && value.executorEffort.trim() ? value.executorEffort.trim() : null,
       stderrMessage: value.stderrMessage == null ? null : String(value.stderrMessage).trim(),
       logTitle: typeof value.logTitle === "string" && value.logTitle.trim() ? value.logTitle.trim() : null,
@@ -37,6 +38,7 @@ function normalizeProgressEvent(value) {
     threadId: null,
     turnId: null,
     controlEndpoint: null,
+    executorModel: null,
     executorEffort: null,
     stderrMessage: String(value ?? "").trim(),
     logTitle: null,
@@ -86,6 +88,7 @@ export function createJobProgressUpdater(workspaceRoot, jobId) {
   let lastThreadId = null;
   let lastTurnId = null;
   let lastControlEndpoint = null;
+  let lastExecutorModel = null;
   let lastExecutorEffort = null;
 
   return (event) => {
@@ -126,6 +129,12 @@ export function createJobProgressUpdater(workspaceRoot, jobId) {
     if (normalized.controlEndpoint && normalized.controlEndpoint !== lastControlEndpoint) {
       lastControlEndpoint = normalized.controlEndpoint;
       patch.controlEndpoint = normalized.controlEndpoint;
+      changed = true;
+    }
+
+    if (normalized.executorModel && normalized.executorModel !== lastExecutorModel) {
+      lastExecutorModel = normalized.executorModel;
+      patch.executorModel = normalized.executorModel;
       changed = true;
     }
 
