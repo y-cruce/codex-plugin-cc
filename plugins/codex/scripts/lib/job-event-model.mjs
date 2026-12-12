@@ -239,16 +239,14 @@ function emptyUsage(complete = true) {
 const trimmed = (value) => (typeof value === "string" && value.trim() ? value.trim() : null);
 
 // What the task runs on. A Codex turn is started with the pair the request
-// names, and that is the pair. An ACP session is told a model and asks for an
-// effort, and which rung took effect is settled with the agent when the session
-// is set up: the record then holds it as `executorEffort`, possibly one below
-// what was asked for. The effective value wins; the request stands in until the
-// session reports. A session that came up without one runs on the agent's own
-// default, which the record cannot name.
+// names, and that is the pair. An ACP session reports its active model (and any
+// confirmed effort rung) when the session is set up: the record then holds them
+// as `executorModel` and `executorEffort`. The effective value wins; the
+// request stands in until the session reports.
 export function jobConfig(job) {
   const request = job?.request ?? {};
   if ((job?.executor ?? "codex") === "acp") {
-    return { model: trimmed(request.executorModel),
+    return { model: trimmed(job.executorModel) ?? trimmed(request.executorModel),
       effort: trimmed(job.executorEffort) ?? (job.executorSessionId ? null : trimmed(request.executorEffort)) };
   }
   return { model: trimmed(request.model), effort: trimmed(request.effort) };

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { AcpExecutorJobPort, openAcpExecutorJob } from "../plugins/codex/scripts/lib/executors/acp-driver.mjs";
 import { AcpEventAdapter } from "../plugins/codex/scripts/lib/executors/acp-event-adapter.mjs";
+import { resolveJobHistory } from "../plugins/codex/scripts/lib/history-resolver.mjs";
 import { listJobs, upsertJob, writeJobFile } from "../plugins/codex/scripts/lib/state.mjs";
 import { createJobRecord, runTrackedJob } from "../plugins/codex/scripts/lib/tracked-jobs.mjs";
 import { BROKER_READY_MS, isolateTestEnvironment, makeTempDir, run } from "./helpers.mjs";
@@ -371,5 +372,100 @@ test("resumeSession falls back to session/load without leaking replay and preser
       await port.close();
       await pump;
     }
+  }
+});
+
+test("ACP session model flows from configOptions, models.currentModelId, and Freehand config.json into live-view.json", async (t) => {
+  isolateTestEnvironment(t);
+  let configure = null;
+  t.mock.method(childProcess, "spawn", (_command, _args, { env }) => createFakeAcpProcess(env, configure));
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  const freehandHome = makeTempDir();
+  fs.mkdirSync(path.join(freehandHome, "sessions", "fh-sess-1"), { recursive: true });
+  fs.writeFileSync(path.join(freehandHome, "sessions", "fh-sess-1", "config.json"),
+    JSON.stringify({ model: "codex/gpt-6.3-astra", reasoning_effort: "high" }), "utf8");
+
+  const cases = [
+    {
+      name: "configOptions model on newSession (Antigravity)",
+      agentName: "Antigravity ACP Server",
+      response: {
+        sessionId: "agy-sess-1",
+        configOptions: [{ type: "select", id: "model", category: "model", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon" }] }],
+        models: { currentModelId: "gemini-4-neon-high" }
+      },
+      expected: "gemini-4-neon"
+    },
+    {
+      name: "models.currentModelId fallback when configOptions omits model",
+      agentName: "pi-acp",
+      response: { sessionId: "pi-sess-1", configOptions: [], models: { currentModelId: "google-ai-ultra/gemini-4-neon" } },
+      expected: "google-ai-ultra/gemini-4-neon"
+    },
+    {
+      name: "Freehand session/new falls back to sessions/<id>/config.json",
+      agentName: "freehand",
+      response: { sessionId: "fh-sess-1" },
+      expected: "codex/gpt-6.3-astra"
+    },
+    {
+      name: "Freehand session/load falls back to sessions/<id>/config.json",
+      agentName: "freehand",
+      resume: true,
+      sessionId: "fh-sess-1",
+      response: {},
+      expected: "codex/gpt-6.3-astra"
+    },
+    {
+      name: "Freehand without config.json stays null",
+      agentName: "freehand",
+      response: { sessionId: "fh-missing" },
+      expected: null
+    },
+    {
+      name: "unknown ACP agent without model stays null",
+      agentName: "other-acp",
+      response: { sessionId: "other-sess-1" },
+      expected: null
+    }
+  ];
+
+  for (const [index, row] of cases.entries()) {
+    const cwd = fs.realpathSync(makeTempDir());
+    const job = { id: `acp-model-${index}`, executor: "acp", workspaceRoot: cwd, status: "running",
+      request: { executorModel: null, executorEffort: null } };
+    writeJobFile(cwd, job.id, job);
+    upsertJob(cwd, job);
+    configure = (agent) => {
+      agent.initialize = async () => ({
+        protocolVersion: 1,
+        agentInfo: { name: row.agentName, version: "test" },
+        agentCapabilities: { loadSession: true },
+        authMethods: []
+      });
+      agent.newSession = async () => row.response;
+      agent.loadSession = async () => row.response;
+    };
+
+    const port = await openAcpExecutorJob({ cwd, job, command: process.execPath, args: [AGENT],
+      env: { ...process.env, FREEHAND_HOME: freehandHome } });
+    const pump = (async () => { for await (const _ of port.events()) {} })();
+    try {
+      const session = row.resume
+        ? await port.resumeSession({ sessionId: row.sessionId, cwd, mcpServers: [] })
+        : await port.startSession({ cwd, additionalDirectories: [], mcpServers: [] });
+      assert.equal(session.modelId, row.expected, row.name);
+    } finally {
+      await port.close();
+      await pump;
+    }
+    const location = await resolveJobHistory(cwd, job.id);
+    const view = JSON.parse(fs.readFileSync(location.liveView, "utf8"));
+    assert.equal(view.model, row.expected, row.name);
   }
 });
