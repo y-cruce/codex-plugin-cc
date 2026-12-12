@@ -335,7 +335,7 @@ test("cancel stops an active background job and marks it cancelled", async (t) =
   assert.match(fs.readFileSync(logFile, "utf8"), /Cancelled by user/);
 });
 
-test("session end cleans up its own jobs and keeps the broker another session's job runs on", async (t) => {
+test("/clear cleans up its own jobs and keeps the broker another session's job runs on", async (t) => {
   const repo = makeTempDir();
   initGitRepo(repo);
   fs.writeFileSync(path.join(repo, "README.md"), "hello\n");
@@ -431,6 +431,7 @@ test("session end cleans up its own jobs and keeps the broker another session's 
     },
     input: JSON.stringify({
       hook_event_name: "SessionEnd",
+      reason: "clear",
       session_id: "sess-current",
       cwd: repo
     })

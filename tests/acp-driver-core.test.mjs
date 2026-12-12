@@ -292,7 +292,7 @@ test("ACP close uses session/close and waits for clean exit when supported, othe
       closed: Promise.resolve(),
       async closeSession({ sessionId }) { closedSessions.push(sessionId); return {}; }
     };
-    await port.close();
+    await within(port.close(), 5000, "ACP port cleanup");
     assert.deepEqual(closedSessions, expectedCloseCalls);
     assert.deepEqual(signals, expectedSignals);
   }
