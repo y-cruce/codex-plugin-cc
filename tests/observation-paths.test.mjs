@@ -114,6 +114,37 @@ test("thread liveness requires a running or queued job file, including an associ
   assert.equal((await observationThreads(stateDir)).find(({ thread }) => thread.id === recordId).thread.live, true);
 });
 
+test("observe threads keeps an unbound running continuation on its failed predecessor's record", async (t) => {
+  const { cwd, cli } = await setup(t);
+  const env = { CLAUDE_PLUGIN_DATA: process.env.CLAUDE_PLUGIN_DATA };
+  const stateDir = resolveStateDir(cwd);
+  const first = { id: "first", workspaceRoot: cwd, status: "running", sessionId: "previous", pid: process.pid };
+  const runtime = new JobRuntime();
+  const owner = {};
+  try {
+    writeJobFile(cwd, first.id, first);
+    await runtime.register(owner, cwd, first.id);
+    await runtime.bind(owner, cwd, first.id, "thread");
+    writeJobFile(cwd, first.id, { ...first, status: "failed", completedAt: new Date().toISOString() });
+    await runtime.finish(cwd, first.id);
+  } finally { await runtime.close(); }
+  const { recordId, liveView } = await resolveJobHistory(cwd, first.id);
+  writeJobFile(cwd, "resume", { ...first, id: "resume", recordId, sessionId: "current", request: { resumeThreadId: "thread" } });
+
+  const poll = await cli(["threads", "--json"], env);
+  assert.equal(poll.code, 0, poll.stderr);
+  const { threads } = JSON.parse(poll.stdout);
+  assert.deepEqual(threads.map(thread => thread.id), [recordId]);
+  assert.equal(threads[0].status, "running");
+  assert.equal(threads[0].endedAt, null);
+  assert.ok(threads[0].sessionIds.includes("current"));
+  assert.equal(threads[0].viewPath, liveView);
+  const view = await cli(["view-path", "resume"], env);
+  assert.equal(view.code, 0, view.stderr);
+  assert.equal(view.stdout.trim(), liveView);
+  assert.equal(fs.existsSync(path.join(stateDir, "job-history", "resume")), false);
+});
+
 test("observation keeps a job's endpoint when broker.json and fallback options name its replacement", async (t) => {
   isolateTestEnvironment(t);
   const cwd = makeTempDir();

@@ -30,7 +30,8 @@ import { handleObserve } from "./lib/job-observe.mjs";
 import { handleTasks } from "./lib/director-tasks.mjs";
 import { gcPluginState } from "./lib/state-gc.mjs";
 import { askPane, renderPaneReply } from "./lib/pane-channel.mjs";
-import { readRoundContext } from "./lib/history-resolver.mjs";
+import { readRoundContext, resolveThreadRecord } from "./lib/history-resolver.mjs";
+import { executorKeyFor } from "./lib/thread-records.mjs";
 import { readHistory } from "./lib/job-event-store.mjs";
 import { ACP_CONTROL_ENV, ObservationClient, finishObservedJob } from "./lib/observation-client.mjs";
 import { readStdinIfPiped } from "./lib/fs.mjs";
@@ -936,7 +937,15 @@ async function spawnDetachedTaskWorker(cwd, jobId) {
   return child;
 }
 
+async function associateResume(job, request) {
+  if (!request.resumeThreadId) return;
+  const key = executorKeyFor({ executor: job.executor, command: request.executorCommand, args: request.executorArgs });
+  const record = await resolveThreadRecord(job.workspaceRoot, key, request.resumeThreadId);
+  if (record) job.recordId = record.recordId;
+}
+
 export async function enqueueBackgroundTask(cwd, job, request) {
+  await associateResume(job, request);
   const { logFile } = createTrackedProgress(job);
   appendLogLine(logFile, "Queued for background execution.");
 
@@ -1157,6 +1166,7 @@ export async function handleTask(argv) {
     return;
   }
 
+  await associateResume(job, request);
   await runForegroundCommand(
     job,
     (progress) =>

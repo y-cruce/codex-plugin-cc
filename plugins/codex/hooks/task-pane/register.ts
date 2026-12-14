@@ -44,7 +44,7 @@ type State = {
   key: string
   push: boolean
   discovering: Promise<void> | null
-  jobFiles: Map<string, { mtime: number; job: Job }>
+  jobFiles: Map<string, { mtime: number; job: Job; resuming: boolean }>
   provisional: Set<string>
   roots: Set<string>
   paths: Map<string, string>
@@ -828,7 +828,8 @@ async function scanRoots($: EngineInterface, state: State) {
         const cached = state.jobFiles.get(path)
         const job = cached?.mtime === mtime ? cached.job : JSON.parse(await $.fs.read(path)) as Job
         if (stale()) return
-        state.jobFiles.set(path, { mtime, job })
+        const entry = { mtime, job, resuming: false }
+        state.jobFiles.set(path, entry)
         if (cached && cached.job.status !== job.status) $.ui.invalidate('ui.render')
         if (!job.workspaceRoot) continue
         if (DONE.includes(job.status) && job.completedAt && Date.parse(job.completedAt) <= now - KEEP_MS) continue
@@ -842,8 +843,10 @@ async function scanRoots($: EngineInterface, state: State) {
           .then(text => JSON.parse(text) as { schemaVersion: number; jobId: string; roundId: string; recordId: string }).catch(() => null)
         if (stale()) return
         const bound = index?.schemaVersion === 1 && index.jobId === job.id && index.roundId === job.id && typeof index.recordId === 'string'
-        // Queued follow-ups already name their thread before a job-index binds.
-        const recordId = bound ? index.recordId : job.status === 'queued' ? job.recordId : null
+        // A continuation can name its thread before the executor binds the round.
+        const recordId = bound ? index.recordId : DONE.includes(job.status) ? null : job.recordId
+        entry.resuming = !bound && !!recordId && job.status === 'running'
+        if (entry.resuming !== Boolean(cached?.resuming)) $.ui.invalidate('ui.render')
         const id = recordId ?? job.id
         const known = [...state.views].find(([, view]) => view.jobId === job.id || view.latestRoundId === job.id || view.activeRoundId === job.id)
         const viewPath = `${directory}/${recordId ? 'thread-records' : 'job-history'}/${id}/live-view.json`
@@ -1721,11 +1724,11 @@ function bootstrap($: EngineInterface, state: State, push: boolean): Promise<str
 // Every thread visible to this session, newest round first, dropping what ended
 // long ago.
 function visibleThreads(state: State): PaneView[] {
-  const queued = new Map<string, Job[]>()
-  for (const [file, { job }] of state.jobFiles) {
-    if (job.status !== 'queued' || !job.recordId) continue
+  const followUps = new Map<string, Job[]>()
+  for (const [file, { job, resuming }] of state.jobFiles) {
+    if (!job.recordId || (!resuming && job.status !== 'queued')) continue
     const path = `${file.slice(0, file.lastIndexOf('/jobs/'))}/thread-records/${job.recordId}/live-view.json`
-    queued.set(path, [...(queued.get(path) ?? []), job])
+    followUps.set(path, [...(followUps.get(path) ?? []), job])
   }
   return [...state.views.values()]
     .filter(view => !state.forgotten.has(view.recordId ?? view.jobId))
@@ -1734,7 +1737,8 @@ function visibleThreads(state: State): PaneView[] {
       // A view can advance before the next job-file scan. Started rounds are
       // no longer queued, even if their cached job still says they are.
       const started = new Set([view.jobId, view.activeRoundId, view.latestRoundId, ...(view.rounds ?? []).map(round => round.jobId)])
-      const pending = (queued.get(path) ?? []).filter(job => !started.has(job.id))
+      const upcoming = (followUps.get(path) ?? []).filter(job => !started.has(job.id))
+      const pending = upcoming.filter(job => job.status === 'queued')
         .sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''))
       const queuedPrompts = [...(view.queuedPrompts ?? [])]
       for (const job of pending) {
@@ -1744,7 +1748,7 @@ function visibleThreads(state: State): PaneView[] {
       }
       return { ...view, activitySummary: state.summaries ? activityText(state.activities, view) : undefined,
         queuedPrompts, queuedCount: pending.length + queuedPrompts.filter(prompt => !prompt.jobId).length,
-        ...(pending.length && isOver(view) ? { status: 'queued', endedAt: null } : {}) }
+        ...(upcoming.length && isOver(view) ? { status: upcoming.some(job => job.status === 'running') ? 'running' : 'queued', endedAt: null } : {}) }
     })
     .filter(view => !isOver(view) || !view.endedAt || Date.parse(view.endedAt) > Date.now() - KEEP_MS)
     .sort((a, b) => {

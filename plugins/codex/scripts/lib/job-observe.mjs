@@ -9,7 +9,7 @@ import { renderStoredJobResult } from "./render.mjs";
 import { readHistory, cursorFor, cleanupHistory } from "./job-event-store.mjs";
 import { createLiveView, questionIds, questionText, renderJobEvent } from "./job-event-model.mjs";
 import { ObservationClient } from "./observation-client.mjs";
-import { readObservationJson, observationRoots, observationJobs, observationThreads, resolveObservationRoot } from "./observation-paths.mjs";
+import { readObservationJson, observationRoots, observationJobs, observationThreads, pendingThreadRecord, resolveObservationRoot } from "./observation-paths.mjs";
 import { acknowledgeNotifications, liveStatus } from "./live-commands.mjs";
 import { claimQuestion } from "./question-report.mjs";
 import { upgradeLegacyJobEvent } from "./executors/codex-event-adapter.mjs";
@@ -348,7 +348,7 @@ export async function handleObserve(argv) {
         const thread = entry.thread;
         if (thread.layout === "legacy" && !await readObservationJson(thread.viewPath)) {
           const job = (await observationJobs(entry.stateDir)).find((candidate) => candidate.job.id === thread.jobId)?.job;
-          if (job) {
+          if (job && !job.recordId) {
             const view = createLiveView(job);
             view.history.continuity = "legacy";
             await fs.mkdir(path.dirname(thread.viewPath), { recursive: true });
@@ -369,8 +369,8 @@ export async function handleObserve(argv) {
     const job = await findJob(location, id);
     if (command === "view-path") {
       const historyLocation = await resolveJobHistory(cwd, id, { stateDir });
-      const file = historyLocation.liveView;
-      if (!(await metadata(location, id)) && !location.fallback && historyLocation.layout === "legacy") {
+      const file = (pendingThreadRecord(stateDir, job, historyLocation) ?? historyLocation).liveView;
+      if (!job.recordId && !location.fallback && historyLocation.layout === "legacy" && !(await metadata(location, id))) {
         const view = createLiveView(job);
         view.history.continuity = "legacy";
         await fs.mkdir(path.dirname(file), { recursive: true });

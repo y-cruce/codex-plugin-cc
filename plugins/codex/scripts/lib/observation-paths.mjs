@@ -77,6 +77,11 @@ export async function observationJobs(stateDir, { concurrency = 1, since = 0 } =
   return [...jobs.values()];
 }
 
+export function pendingThreadRecord(stateDir, job, history) {
+  if (history.layout !== "legacy" || terminalStatus(job.status) || typeof job.recordId !== "string" || !job.recordId) return null;
+  return threadRecordPaths(stateDir, job.recordId);
+}
+
 /** @param {string} stateDir @param {{ finishedAfter?: number, sessionId?: string }} [options] */
 export function observationThreads(stateDir, options = {}) {
   return withObservedStore(stateDir, () => listThreads(stateDir, options));
@@ -104,10 +109,9 @@ async function listThreads(stateDir, { finishedAfter = undefined, sessionId = pr
   for (const entry of jobs) {
     // Retained records remain discoverable even if their owner exited.
     const live = liveJobs.has(entry.job.id);
-    let history = await resolveJobHistoryAtStateDir(stateDir, entry.job.id);
-    const associatedQueued = history.layout === "legacy" && entry.job.status === "queued" &&
-      typeof entry.job.recordId === "string" && entry.job.recordId;
-    if (associatedQueued) history = threadRecordPaths(stateDir, entry.job.recordId);
+    const indexed = await resolveJobHistoryAtStateDir(stateDir, entry.job.id);
+    const pending = pendingThreadRecord(stateDir, entry.job, indexed);
+    const history = pending ?? indexed;
     const view = await readObservationJson(history.liveView);
     if (history.layout === "legacy") {
       const manifest = await readObservationJson(history.manifest);
@@ -139,11 +143,11 @@ async function listThreads(stateDir, { finishedAfter = undefined, sessionId = pr
     const existing = threads.get(history.recordId);
     if (existing) {
       existing.thread.live ||= live;
-      if (associatedQueued && entry.job.sessionId && !existing.thread.sessionIds.includes(entry.job.sessionId)) {
+      if (pending && entry.job.sessionId && !existing.thread.sessionIds.includes(entry.job.sessionId)) {
         existing.thread.sessionIds.push(entry.job.sessionId);
       }
-      if (associatedQueued && existing.thread.activeRoundId === null) {
-        existing.thread.status = "queued";
+      if (pending && existing.thread.activeRoundId === null && existing.thread.status !== "running") {
+        existing.thread.status = entry.job.status;
         existing.thread.endedAt = null;
       }
       existing.mtime = Math.max(existing.mtime, entry.mtime);
@@ -160,21 +164,22 @@ async function listThreads(stateDir, { finishedAfter = undefined, sessionId = pr
       try { await runtime.reconcileThreadRecords(endedOwner.workspaceRoot, { recordId: history.recordId, roundId: jobId }); }
       finally { await runtime.close(); }
     }
+    const starting = pending && view.activeRoundId == null;
     threads.set(history.recordId, { thread: {
       id: history.recordId,
       recordId: history.recordId,
       jobId,
       label: view.label ?? null,
-      status: endedOwner?.status ?? (associatedQueued && view.activeRoundId == null ? "queued" : view.status),
+      status: starting ? entry.job.status : endedOwner?.status ?? view.status,
       live,
       startedAt: view.startedAt ?? null,
-      endedAt: endedOwner?.completedAt ?? (associatedQueued && view.activeRoundId == null ? null : view.endedAt ?? null),
+      endedAt: starting ? null : endedOwner?.completedAt ?? view.endedAt ?? null,
       threadId: view.threadId ?? manifest.threadId ?? null,
       activeRoundId: endedOwner ? null : view.activeRoundId ?? null,
       latestRoundId: view.latestRoundId ?? jobId,
       sessionIds: [...new Set([
         ...(view.rounds ?? []).map((round) => round.sessionId).filter(Boolean),
-        ...(associatedQueued && entry.job.sessionId ? [entry.job.sessionId] : [])
+        ...(pending && entry.job.sessionId ? [entry.job.sessionId] : [])
       ])],
       viewPath: history.liveView,
       historyAvailable: !manifest.tombstone,

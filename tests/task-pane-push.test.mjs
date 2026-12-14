@@ -1022,6 +1022,25 @@ test("large ACP results and history cannot hold a completed row behind replay ba
   }
 });
 
+test("discovery shows an unbound continuation on the original task row", async (t) => {
+  isolateTestEnvironment(t);
+  for (const status of ["queued", "running"]) {
+    const pane = await paneHarness(new Map(), undefined, "session", { jobEntry: { name: "resume.json" } });
+    const endedAt = new Date().toISOString();
+    Object.assign(pane.live, { status: "failed", activeRoundId: null, endedAt });
+    Object.assign(pane.files.get(pane.jobPath), { status: "failed", completedAt: endedAt });
+    pane.files.set(pane.jobPath.replace("job-a.json", "resume.json"), {
+      id: "resume", sessionId: "session", workspaceRoot: "/work", recordId: "record-a", status,
+    });
+    pane.touch();
+    await pane.tick();
+    const rendered = await pane.render();
+    assert.match(rendered, /codex_tab_record-a/);
+    assert.doesNotMatch(rendered, /codex_tab_resume|failed/);
+    assert.match(rendered, status === "running" ? / · running"/ : / · 1 queued"/);
+  }
+});
+
 test("queued follow-up rounds share the running task row through handoff and pane controls", async () => {
   for (const count of [1, 2]) {
     const base = "/home/test/.claude/plugins/data/codex/state/main";
