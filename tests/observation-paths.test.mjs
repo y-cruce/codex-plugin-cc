@@ -145,6 +145,24 @@ test("observe threads keeps an unbound running continuation on its failed predec
   assert.equal(fs.existsSync(path.join(stateDir, "job-history", "resume")), false);
 });
 
+test("observe creates a readable legacy view when a continuation ends before binding", async (t) => {
+  const { cwd, cli } = await setup(t);
+  for (const [command, status] of [["threads", "failed"], ["view-path", "cancelled"]]) {
+    await t.test(command, async () => {
+      const job = { id: status, workspaceRoot: cwd, status, recordId: "original", completedAt: new Date().toISOString() };
+      writeJobFile(cwd, job.id, job);
+      const result = await cli(command === "threads" ? [command, "--json"] : [command, job.id],
+        { CLAUDE_PLUGIN_DATA: process.env.CLAUDE_PLUGIN_DATA });
+      assert.equal(result.code, 0, result.stderr);
+      const file = command === "threads" ? JSON.parse(result.stdout).threads[0].viewPath : result.stdout.trim();
+      const view = readJobFile(file);
+      assert.equal(view.jobId, job.id);
+      assert.equal(view.status, status);
+      assert.equal(view.history.continuity, "legacy");
+    });
+  }
+});
+
 test("observation keeps a job's endpoint when broker.json and fallback options name its replacement", async (t) => {
   isolateTestEnvironment(t);
   const cwd = makeTempDir();

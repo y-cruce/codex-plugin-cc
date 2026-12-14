@@ -82,6 +82,19 @@ export function pendingThreadRecord(stateDir, job, history) {
   return threadRecordPaths(stateDir, job.recordId);
 }
 
+function mergePendingRound(thread, job) {
+  if (job.sessionId && !thread.sessionIds.includes(job.sessionId)) thread.sessionIds.push(job.sessionId);
+  if (thread.activeRoundId !== null || thread.status === "running") return;
+  thread.status = job.status;
+  thread.endedAt = null;
+  if (job.status === "running") {
+    // The new job owns the goal hold, but has no replayable history until it binds.
+    thread.jobId = job.id;
+    thread.directorPush = job.directorPush === true;
+    thread.historyAvailable = false;
+  }
+}
+
 /** @param {string} stateDir @param {{ finishedAfter?: number, sessionId?: string }} [options] */
 export function observationThreads(stateDir, options = {}) {
   return withObservedStore(stateDir, () => listThreads(stateDir, options));
@@ -143,13 +156,7 @@ async function listThreads(stateDir, { finishedAfter = undefined, sessionId = pr
     const existing = threads.get(history.recordId);
     if (existing) {
       existing.thread.live ||= live;
-      if (pending && entry.job.sessionId && !existing.thread.sessionIds.includes(entry.job.sessionId)) {
-        existing.thread.sessionIds.push(entry.job.sessionId);
-      }
-      if (pending && existing.thread.activeRoundId === null && existing.thread.status !== "running") {
-        existing.thread.status = entry.job.status;
-        existing.thread.endedAt = null;
-      }
+      if (pending) mergePendingRound(existing.thread, entry.job);
       existing.mtime = Math.max(existing.mtime, entry.mtime);
       continue;
     }
@@ -164,28 +171,26 @@ async function listThreads(stateDir, { finishedAfter = undefined, sessionId = pr
       try { await runtime.reconcileThreadRecords(endedOwner.workspaceRoot, { recordId: history.recordId, roundId: jobId }); }
       finally { await runtime.close(); }
     }
-    const starting = pending && view.activeRoundId == null;
-    threads.set(history.recordId, { thread: {
+    const thread = {
       id: history.recordId,
       recordId: history.recordId,
       jobId,
       label: view.label ?? null,
-      status: starting ? entry.job.status : endedOwner?.status ?? view.status,
+      status: endedOwner?.status ?? view.status,
       live,
       startedAt: view.startedAt ?? null,
-      endedAt: starting ? null : endedOwner?.completedAt ?? view.endedAt ?? null,
+      endedAt: endedOwner?.completedAt ?? view.endedAt ?? null,
       threadId: view.threadId ?? manifest.threadId ?? null,
       activeRoundId: endedOwner ? null : view.activeRoundId ?? null,
       latestRoundId: view.latestRoundId ?? jobId,
-      sessionIds: [...new Set([
-        ...(view.rounds ?? []).map((round) => round.sessionId).filter(Boolean),
-        ...(pending && entry.job.sessionId ? [entry.job.sessionId] : [])
-      ])],
+      sessionIds: [...new Set((view.rounds ?? []).map((round) => round.sessionId).filter(Boolean))],
       viewPath: history.liveView,
       historyAvailable: !manifest.tombstone,
       directorPush: producers.get(jobId) === true,
       layout: "thread-record"
-    }, stateDir, mtime: Math.max(entry.mtime, await observationMtime(history.liveView)) });
+    };
+    if (pending) mergePendingRound(thread, entry.job);
+    threads.set(history.recordId, { thread, stateDir, mtime: Math.max(entry.mtime, await observationMtime(history.liveView)) });
   }
   const listed = [...threads.values()].filter(({ thread }) => finishedAfter === undefined || thread.activeRoundId !== null ||
     !validEndedAt(thread.endedAt) || Date.parse(thread.endedAt) > finishedAfter);

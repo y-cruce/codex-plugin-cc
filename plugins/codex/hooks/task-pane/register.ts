@@ -828,7 +828,7 @@ async function scanRoots($: EngineInterface, state: State) {
         const cached = state.jobFiles.get(path)
         const job = cached?.mtime === mtime ? cached.job : JSON.parse(await $.fs.read(path)) as Job
         if (stale()) return
-        const entry = { mtime, job, resuming: false }
+        const entry = { mtime, job, resuming: cached?.resuming ?? false }
         state.jobFiles.set(path, entry)
         if (cached && cached.job.status !== job.status) $.ui.invalidate('ui.render')
         if (!job.workspaceRoot) continue
@@ -845,7 +845,8 @@ async function scanRoots($: EngineInterface, state: State) {
         const bound = index?.schemaVersion === 1 && index.jobId === job.id && index.roundId === job.id && typeof index.recordId === 'string'
         // A continuation can name its thread before the executor binds the round.
         const recordId = bound ? index.recordId : DONE.includes(job.status) ? null : job.recordId
-        entry.resuming = !bound && !!recordId && job.status === 'running'
+        // Keep the running overlay until the view itself includes this round.
+        entry.resuming = !!job.recordId && recordId === job.recordId && job.status === 'running'
         if (entry.resuming !== Boolean(cached?.resuming)) $.ui.invalidate('ui.render')
         const id = recordId ?? job.id
         const known = [...state.views].find(([, view]) => view.jobId === job.id || view.latestRoundId === job.id || view.activeRoundId === job.id)
@@ -1230,6 +1231,8 @@ async function pollOnce($: EngineInterface, state: State) {
       const job = { id: thread.jobId, label: thread.label, status: thread.status }
       const direct = state.channelOn && thread.directorPush === true
       let view = state.views.get(thread.id)
+      // A continuation can be listed before its predecessor's view advances.
+      if (view && (view.activeRoundId ?? view.latestRoundId ?? view.jobId) !== job.id) view = undefined
       // Status is independent of replay: a large result/view or a backed-off
       // history read must not keep a row running after the listing ended it.
       if (view && DONE.includes(job.status) && !isOver(view)) {

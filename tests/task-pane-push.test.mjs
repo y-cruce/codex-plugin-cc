@@ -17,7 +17,7 @@ import { isOver } from "../plugins/codex/hooks/live-tool-row/view.ts";
 import { askPane, renderPaneReply } from "../plugins/codex/scripts/lib/pane-channel.mjs";
 import { buildSingleJobSnapshot, readStoredJob } from "../plugins/codex/scripts/lib/job-control.mjs";
 import { observationThreads } from "../plugins/codex/scripts/lib/observation-paths.mjs";
-import { resolveStateDir, writeJobFile } from "../plugins/codex/scripts/lib/state.mjs";
+import { resolveStateDir, upsertJob, writeJobFile } from "../plugins/codex/scripts/lib/state.mjs";
 import { isolateTestEnvironment, makeTempDir, waitFor, within } from "./helpers.mjs";
 
 const isHold = request => request.tool === "Monitor" && request.command?.startsWith(": Codex jobs running");
@@ -1038,6 +1038,25 @@ test("discovery shows an unbound continuation on the original task row", async (
     assert.match(rendered, /codex_tab_record-a/);
     assert.doesNotMatch(rendered, /codex_tab_resume|failed/);
     assert.match(rendered, status === "running" ? / · running"/ : / · 1 queued"/);
+    if (status !== "running") continue;
+
+    const index = pane.jobPath.replace("jobs/job-a.json", "job-index/resume.json");
+    pane.files.set(index, { schemaVersion: 1, jobId: "resume", roundId: "resume", recordId: "record-a" });
+    Object.assign(pane.live, { status, activeRoundId: "resume", latestRoundId: "resume", endedAt: null });
+    pane.touch();
+    const indexRead = pane.holdViewRead(index);
+    const scan = pane.tick();
+    await indexRead.reading;
+    const duringIndex = await pane.render();
+    const viewRead = pane.holdViewRead();
+    indexRead.release();
+    await viewRead.reading;
+    const duringView = await pane.render();
+    viewRead.release();
+    await scan;
+    const frames = [["reading index", duringIndex], ["reading view", duringView], ["bound", await pane.render()]];
+    assert.deepEqual(frames.filter(([, frame]) => !/ · running"/.test(frame) || /failed|codex_tab_resume/.test(frame))
+      .map(([stage]) => stage), []);
   }
 });
 
@@ -1717,6 +1736,50 @@ test("a channel goal hold stops after the last job ends by status or reconciliat
     const dropped = await pane.prompt({ origin: { kind: "task-notification" },
       text: "<task-notification><task-id>hold-1</task-id><status>killed</status></task-notification>" }, async () => assert.fail("hold stop reached the director"));
     assert.ok(dropped.drop);
+  }
+});
+
+test("an unbound running continuation holds /goal until its own ending", async (t) => {
+  isolateTestEnvironment(t);
+  for (const [first, status] of [["job-a", "failed"], ["resume", "completed"]]) {
+    const calls = [];
+    const now = Date.now();
+    const pane = await paneHarness(new Map(), undefined, "session", { ppid: "4242", push: true, now,
+      preset: [["/tmp/codex-channel/4242.confirmed.json", { sessionId: "session", until: now + 60000 }]],
+      toolCall: async request => { calls.push(request); return { result: { taskId: "hold-1" } }; },
+      replay: () => JSON.stringify({ type: "job.failed", seq: "1", text: "resume failed" }),
+    });
+    const endedAt = new Date(now).toISOString();
+    Object.assign(pane.live, { activeRoundId: null, status, endedAt });
+    const cwd = makeTempDir(), stateDir = resolveStateDir(cwd);
+    const write = (file, value) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(value));
+    };
+    const recordId = pane.live.recordId;
+    write(path.join(stateDir, "thread-records", recordId, "manifest.json"), {});
+    write(path.join(stateDir, "thread-records", recordId, "live-view.json"), pane.live);
+    write(path.join(stateDir, "job-index/job-a.json"), { schemaVersion: 1, jobId: "job-a", roundId: "job-a", recordId });
+    const previous = { id: "job-a", workspaceRoot: cwd, status, completedAt: endedAt };
+    const resume = { id: "resume", workspaceRoot: cwd, recordId, status: "running", sessionId: "session", pid: process.pid };
+    // The state index is read before the files. Exercise both merge orders.
+    upsertJob(cwd, first === previous.id ? previous : resume);
+    for (const job of [previous, resume]) writeJobFile(cwd, job.id, job);
+    const [{ thread }] = await observationThreads(stateDir);
+    pane.files.set(pane.jobPath, { ...pane.files.get(pane.jobPath), status, completedAt: endedAt });
+    pane.list([{ ...thread, viewPath: pane.viewPath }]);
+    pane.touch();
+    await pane.tick();
+    await pane.goal("ship", "Goal set: ship");
+    await pane.turn();
+    await pane.tick();
+    assert.equal(calls.filter(isHold).length, 1, first);
+    assert.equal(thread.jobId, "resume");
+    assert.equal(pane.stored.get("codex:tasks:session").resume.terminal, undefined);
+    pane.list([{ ...thread, viewPath: pane.viewPath, historyAvailable: true }]);
+    await pane.tick();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls.filter(call => call.tool === "TaskStop"), [{ tool: "TaskStop", task_id: "hold-1" }]);
   }
 });
 
