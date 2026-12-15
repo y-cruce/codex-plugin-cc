@@ -736,11 +736,6 @@ async function sendPaneMessage($: EngineInterface, state: State, view: LiveView,
   const cwd = viewCwd(state, view)
   const data = viewDataDir(state, view)
   if (clearedOnSubmit) state.drafts.set(recordId, '')
-  if (state.desktop) {
-    state.desktopFrozen = null
-    state.pinned = true
-    state.toEnd = true
-  }
   state.sending.set(recordId, delivery)
   state.notices.delete(recordId)
   $.ui.invalidate('ui.render')
@@ -1693,7 +1688,7 @@ function bootstrap($: EngineInterface, state: State, push: boolean): Promise<str
       // sit at the second of the last event and then jump over the silence.
       // Desktop rebuilds the whole body to redraw it, so its clocks step slower.
       state.timers.push($.clock.every(1000, async () => {
-        if (state.replaced || !state.opened || (state.desktop && isInputKey(state.ring))) return
+        if (state.replaced || !state.opened) return
         const now = await $.clock.now()
         state.now = now
         if (![...state.views.values()].some(view => !isOver(view))) return
@@ -2190,9 +2185,9 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     state.paneRows = paneRows
     const fieldKey = shownId ? inputKey(state, shownId) : ''
     const draftText = shownId ? (state.drafts.get(shownId) ?? state.seeds.get(shownId) ?? '') : ''
-    const draftRows = desktop ? 2 : (shown && shownId ? composerRows(draftText, paneColumns, paneRows, threads.length, hasActiveRound(shown)) : 1)
+    const draftRows = shown && shownId ? composerRows(draftText, paneColumns, paneRows, threads.length, hasActiveRound(shown)) : 1
     if (shownId) state.inputRows.set(shownId, draftRows)
-    const composer = shown && shownId && 'Input' in ui && ui.Input ? {
+    const composer = !desktop && shown && shownId && 'Input' in ui && ui.Input ? {
       Input: ui.Input,
       key: fieldKey,
       value: state.seeds.get(shownId) ?? '',
@@ -2203,10 +2198,6 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
       onInput: (value: string) => {
         state.drafts.set(shownId, value)
         const cleared = state.notices.delete(shownId)
-        if (desktop) {
-          if (cleared) $.ui.invalidate('ui.render')
-          return
-        }
         const current = state.views.get(shownId) ?? shown
         const nextRows = composerRows(value, state.paneColumns, state.paneRows, visibleThreads(state).length, hasActiveRound(current))
         const prevRows = state.inputRows.get(shownId) ?? 1
@@ -2219,12 +2210,6 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
         if (state.sending.has(shownId) || !value.trim()) return
         const current = state.views.get(shownId) ?? shown
         void sendPaneMessage($, state, current, hasActiveRound(current) ? 'steer' : 'queue', value, true)
-      },
-      onSend: () => {
-        const value = state.drafts.get(shownId) ?? state.seeds.get(shownId) ?? ''
-        if (state.sending.has(shownId) || !value.trim()) return
-        const current = state.views.get(shownId) ?? shown
-        void sendPaneMessage($, state, current, hasActiveRound(current) ? 'steer' : 'queue', value, false)
       },
       onQueue: () => {
         if (!state.paneFocused || state.ring !== inputKey(state, shownId) || state.sending.has(shownId)) return
@@ -2268,7 +2253,6 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
           onSelect: select,
           background,
           fold,
-          composer,
         })
       : paneBody(ui, threads, paneColumns, paneRows, state.now, state.selected, select, background, fold, composer)
     if (desktop && state.desktopBucket && !state.desktopProbing) {

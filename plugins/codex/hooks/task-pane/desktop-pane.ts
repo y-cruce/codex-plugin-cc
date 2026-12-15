@@ -29,17 +29,6 @@ export type DesktopFold = {
   toggle: (key: string) => void
 }
 
-export type DesktopComposer = {
-  Input: Elements['desktop']['Input']
-  key: string
-  value: string
-  sending?: 'steer' | 'queue' | 'interrupt'
-  notice?: { text: string; error?: boolean }
-  onInput: (value: string) => void
-  onSubmit: (value: string) => void
-  onSend?: () => void
-}
-
 export type DesktopPaneModel = {
   threads: DesktopPaneView[]
   now: number
@@ -50,7 +39,6 @@ export type DesktopPaneModel = {
   onSelect: (recordId: string) => void
   background?: string
   fold?: DesktopFold
-  composer?: DesktopComposer
 }
 
 export const DESKTOP_TOP_KEY = 'codex_desktop_top'
@@ -561,60 +549,6 @@ function taskList(
   })
 }
 
-function desktopComposer(ui: Pick<DesktopPaneUI, 'Box' | 'Text' | 'Button'>, composer: DesktopComposer, active: boolean) {
-  const { Box, Text, Button } = ui
-  const errorNotice = !composer.sending && composer.notice?.error ? composer.notice.text : null
-  const placeholder = composer.sending
-    ? `Sending (${composer.sending})…`
-    : active
-      ? 'Steer this task…'
-      : 'Start a new round in this thread…'
-  // Desktop draws a blue focus-visible ring outside the textarea. Keeping the
-  // submit button outside the form and clipping the Input inside a
-  // round-bordered Box hides all four sides and corners of that ring.
-  return [
-    Box({
-      flexDirection: 'row',
-      alignItems: 'flex-start',
-      gap: 'xs',
-      children: [
-        Box({
-          flexDirection: 'column',
-          flexGrow: 1,
-          flexShrink: 1,
-          minWidth: 0,
-          borderStyle: 'round',
-          borderColor: '#00000000',
-          padding: 0,
-          overflow: 'hidden',
-          children: [
-            composer.Input({
-              key: composer.key,
-              value: composer.value,
-              placeholder,
-              rows: 2,
-              onInput: composer.onInput,
-              onSubmit: composer.onSubmit,
-            }),
-          ],
-        }),
-        Box({
-          alignSelf: 'flex-start',
-          flexShrink: 0,
-          children: [
-            Button({
-              key: 'codex_btn_submit',
-              label: '↑',
-              onPress: () => composer.onSend ? composer.onSend() : composer.onSubmit(composer.value),
-            }),
-          ],
-        }),
-      ],
-    }),
-    ...(errorNotice ? [Text({ size: 'caption', color: 'error', wrap: 'wrap', children: errorNotice })] : []),
-  ]
-}
-
 export function desktopPaneBody(ui: DesktopPaneUI, model: DesktopPaneModel) {
   const { Box, Text, Button } = ui
   const trimmedBackground = model.background?.trim()
@@ -650,7 +584,6 @@ export function desktopPaneBody(ui: DesktopPaneUI, model: DesktopPaneModel) {
   const plan = planBlock(ui, trimmed)
   const status = statusRow(ui, focused, model.now, Boolean(model.frozen))
   const list = taskList(ui, model.threads, focusedId, model.onSelect)
-  const composerBlock = model.composer ? desktopComposer(ui, model.composer, active) : []
 
   const visibleRows = model.rows ?? 0
   const padded = Boolean(model.minRows && model.minRows > visibleRows)
@@ -674,7 +607,7 @@ export function desktopPaneBody(ui: DesktopPaneUI, model: DesktopPaneModel) {
     gap: 'lg',
     children: [
       Box({ flexDirection: 'column', flexGrow: 1, gap: 'md', children: [...topAnchor, ...trace, ...plan, ...status] }),
-      Box({ flexDirection: 'column', flexShrink: 0, gap: 'md', children: [list, ...composerBlock] }),
+      Box({ flexDirection: 'column', flexShrink: 0, gap: 'md', children: [list] }),
     ],
   })
 

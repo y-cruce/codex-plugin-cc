@@ -108,7 +108,7 @@ test("formatQuestion and formatAnswer clean protocol metadata, _other duplicates
   assert.equal(formatAnswer(multiA), "- A\n- B\n\nkeep old path\n\ncheck tests");
 });
 
-test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered cards, status at trace end, and textarea composer", () => {
+test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered cards, status at trace end, and no composer", () => {
   const ui = fakeUi();
   const now = Date.parse("2026-12-10T01:01:30Z");
 
@@ -122,7 +122,6 @@ test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered ca
   const running = sampleView({ queuedCount: 1 });
   const waitingTask = sampleView({ recordId: "rec-2", jobId: "job-2", label: "Need approval", status: "waiting-for-answer", executor: { kind: "codex", label: "Codex" } });
   const failedTask = sampleView({ recordId: "rec-3", jobId: "job-3", label: "Worktree check", status: "failed", activeRoundId: null, endedAt: "2026-12-10T01:00:50Z" });
-  const composer = { Input: ui.Input, key: "codex_input_rec-1_0", value: "", onInput: () => {}, onSubmit: () => {} };
 
   const tree = desktopPaneBody(ui, {
     threads: [running, waitingTask, failedTask],
@@ -131,7 +130,6 @@ test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered ca
     selected: "rec-1",
     onSelect: () => {},
     fold,
-    composer,
   });
 
   // Layout spacing and bottom pinning.
@@ -179,23 +177,12 @@ test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered ca
   assert.ok(showMore);
   assert.equal(allText.includes("Line 8"), false);
   showMore.props.onPress();
-  const afterExpand = desktopPaneBody(ui, { threads: [running, waitingTask, failedTask], now, rows: 28, selected: "rec-1", onSelect: () => {}, fold, composer });
+  const afterExpand = desktopPaneBody(ui, { threads: [running, waitingTask, failedTask], now, rows: 28, selected: "rec-1", onSelect: () => {}, fold });
   assert.equal(textOf(afterExpand).includes("Line 8"), true);
 
-  // Composer clips a rows: 2 textarea without submitLabel inside a round Box, beside an independent ↑ Button.
-  const inputs = collect(footerBox, (n) => n.type === "Input");
-  assert.equal(inputs.length, 1);
-  assert.equal(inputs[0].props.rows, 2);
-  assert.equal(inputs[0].props.submitLabel, undefined);
-  assert.equal(inputs[0].props.placeholder, "Steer this task…");
-  const clipBox = collect(footerBox, (n) => n.type === "Box" && n.props.overflow === "hidden" && n.props.borderStyle === "round")[0];
-  assert.ok(clipBox);
-  assert.equal(clipBox.props.borderColor, "#00000000");
-  assert.equal(clipBox.props.padding, 0);
-  assert.equal(clipBox.children[0].type, "Input");
-  const sendBtn = collect(footerBox, (n) => n.type === "Button" && n.props.key === "codex_btn_submit")[0];
-  assert.ok(sendBtn);
-  assert.equal(sendBtn.props.label, "↑");
+  // The footer holds only the task list: Desktop draws no composer.
+  assert.equal(footerBox.children.length, 1);
+  assert.equal(collect(tree, (n) => n.type === "Input").length, 0);
 
   // Status row sits at the end of traceBox with action priority: compacting > waiting-for-answer > activitySummary > thinking > Working.
   assert.match(textOf(traceBox.children.at(-1)), /Running regression tests.*48k\/200k/);
@@ -243,17 +230,14 @@ test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered ca
   assert.equal((textOf(waitingTree.children[0]).match(/Proceed\?/g) ?? []).length, 1);
   assert.match(textOf(wChildren.at(-1)), /Waiting for answer/);
 
-  // Completed state hides status row and switches placeholder to new round; unpadded completed tree omits the top anchor.
+  // Completed state hides status row; unpadded completed tree omits the top anchor.
   const done = sampleView({ status: "completed", activeRoundId: null, endedAt: "2026-12-10T01:01:20Z", activitySummary: "Should not appear" });
-  const doneTree = desktopPaneBody(ui, { threads: [done], now, selected: "rec-1", onSelect: () => {}, composer });
+  const doneTree = desktopPaneBody(ui, { threads: [done], now, selected: "rec-1", onSelect: () => {} });
   assert.equal(textOf(doneTree).includes("Should not appear"), false);
   assert.equal(collect(doneTree, (n) => n.props.key === DESKTOP_TOP_KEY).length, 0);
-  const doneInput = collect(doneTree, (n) => n.type === "Input")[0];
-  assert.equal(doneInput.props.rows, 2);
-  assert.equal(doneInput.props.placeholder, "Start a new round in this thread…");
 
-  // Bucketed minRows wraps the 1-screen inner viewport at the bottom so trace stays top-aligned inside the viewport; frozen holds trace/plan while status & composer stay live.
-  const bucketed = desktopPaneBody(ui, { threads: [done], now, rows: 28, minRows: 64, frozen: running, selected: "rec-1", onSelect: () => {}, composer });
+  // Bucketed minRows wraps the 1-screen inner viewport at the bottom so trace stays top-aligned inside the viewport; frozen holds trace/plan while status stays live.
+  const bucketed = desktopPaneBody(ui, { threads: [done], now, rows: 28, minRows: 64, frozen: running, selected: "rec-1", onSelect: () => {} });
   assert.equal(collect(bucketed, (n) => n.props.key === DESKTOP_TOP_KEY).length, 1);
   assert.equal(bucketed.props.minHeight, 64);
   assert.equal(bucketed.props.justifyContent, "flex-end");
@@ -263,11 +247,10 @@ test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered ca
   assert.equal(innerViewport.children[0].props.minWidth, undefined);
   assert.match(textOf(innerViewport.children[0]), /Running regression tests|Plan/);
   assert.match(textOf(innerViewport.children[0].children.at(-1)), /Completed/);
-  assert.equal(collect(bucketed, (n) => n.type === "Input")[0].props.placeholder, "Start a new round in this thread…");
   assert.equal(tree.children[0].props.justifyContent, undefined);
 });
 
-test("registerTaskPane routes e.surface === 'desktop' to desktopPaneBody with rows=2 and visible bodyRows", () => {
+test("registerTaskPane routes e.surface === 'desktop' to desktopPaneBody with visible bodyRows and no Input", () => {
   const hooks = new Map();
   registerTaskPane((event, matcher, cb) => {
     const key = typeof matcher === "function" ? event : `${event}:${matcher?.component ?? ""}`;
@@ -296,6 +279,7 @@ test("registerTaskPane routes e.surface === 'desktop' to desktopPaneBody with ro
   }, () => null);
   assert.equal(desktopTree.props.width, undefined);
   assert.equal(desktopTree.props.minHeight, 26);
+  assert.equal(collect(desktopTree, (n) => n.type === "Input").length, 0);
 
   const terminalTree = render($, {
     surface: "terminal",
