@@ -161,7 +161,7 @@ const MESSAGE_TIMEOUT_MS = 300_000
 const DONE = ['completed', 'failed', 'cancelled']
 // The events a director must act on: the same set `dispatch.sh follow`
 // stops at. Everything else is progress the pane already shows.
-const ACTIONABLE = ['director.notified', 'question.opened', 'job.completed', 'job.failed', 'job.cancelled']
+const ACTIONABLE = ['director.notified', 'question.opened', 'job.completed', 'job.failed']
 // A question is answered from its line alone, so it keeps its options and the
 // context the executor wrote into it; other lines stay short.
 const QUESTION_CLIP = 1600
@@ -1323,7 +1323,7 @@ async function pollOnce($: EngineInterface, state: State) {
         // "said once" line was said every two seconds for as long as it failed.
         state.unreadable.delete(job.id)
         if (status && receipt.terminal !== status) {
-          if (!direct && !first && !foreign && !lines.some(line => line.jobId === job.id && line.text.includes(`job.${status}`))) {
+          if (ACTIONABLE.includes(`job.${status}`) && !direct && !first && !foreign && !lines.some(line => line.jobId === job.id && line.text.includes(`job.${status}`))) {
             const directory = /^(.*)\/(?:thread-records|job-history)\/[^/]+\/live-view\.json$/.exec(state.paths.get(thread.id) ?? '')?.[1]
             const stored = directory ? await $.fs.read(`${directory}/jobs/${job.id}.json`).then(JSON.parse).catch(() => null) : null
             lines.push({ jobId: job.id, cwd, text: `${job.label ?? job.id} · job.${status}: ${clip(view?.lastMessage?.text ?? '', 300)}`, type: `job.${status}`, fallback: thread.directorPush !== true, delivery: directory ? { job: stored ?? { id: job.id, sessionId: state.sessionId }, type: `job.${status}`, stateDir: directory } : null })

@@ -57,8 +57,7 @@ test("session monitors catch terminals in the re-arm gap once across restarts", 
   assert.deepEqual(await monitor([report, report], handlers, { session: "session-a" }), [
     "DONE job=job-1 thread=thread-1",
     "DONE job=gap-0 thread=thread-1",
-    "FAILED job=gap-1 thread=thread-1 Stopped",
-    "FAILED job=gap-2 thread=thread-1 Stopped"
+    "FAILED job=gap-1 thread=thread-1 Stopped"
   ]);
   assert.deepEqual(await monitor([report], handlers, { session: "session-a" }), []);
   const extra = { ...mine, id: "after-restart", status: "completed" };

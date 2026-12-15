@@ -214,17 +214,20 @@ export function sweepDirectorSessions(root, now = Date.now()) {
 }
 
 export function settleDirectorQuestion(job, question, status, stateDir) {
-  const event = directorEvent(job, "question.opened", question, stateDir);
+  settleQuestionEvent(directorEvent(job, "question.opened", question, stateDir), status);
+}
+
+function settleQuestionEvent(event, status) {
   if (!event) return;
   const paths = eventPaths(event);
   touchDirectorSession(paths.directory);
-  if (!fs.existsSync(paths.question)) durableJson(paths.question, { eventId: event.eventId, status, at: new Date().toISOString() });
+  if (!fs.existsSync(paths.question)) durableJson(paths.question, { eventId: event.payload?.questionEventId ?? event.eventId, status, at: new Date().toISOString() });
   cleanupDirectorEvent(event);
 }
 
 export function isDirectorEventPending(event) {
   if (!event) return false;
-  if (wasDelivered(event)) { cleanupDirectorEvent(event); return false; }
+  if (event.type === "job.cancelled" || wasDelivered(event)) { cleanupDirectorEvent(event); return false; }
   if (event.type === "question.opened" || event.type === "question.reminder") {
     const file = eventPaths(event).question;
     if (fs.existsSync(file)) { cleanupDirectorEvent(event); return false; }
@@ -237,16 +240,19 @@ export function isDirectorEventPending(event) {
   return true;
 }
 
+function closePendingQuestions(event) {
+  for (const question of pendingEvents(deliveryRoot(event.stateDir), event.sessionId)) {
+    if ((question.type === "question.opened" || question.type === "question.reminder")
+      && question.jobId === event.jobId && question.stateDir === event.stateDir) {
+      settleQuestionEvent(question, "closed");
+    }
+  }
+}
+
 function retainEvent(event) {
   const directory = eventPaths(event).directory;
   touchDirectorSession(directory);
-  if (["job.completed", "job.failed", "job.cancelled"].includes(event.type)) {
-    for (const question of pendingEvents(deliveryRoot(event.stateDir), event.sessionId)) {
-      if (question.type === "question.opened" && question.jobId === event.jobId && question.stateDir === event.stateDir) {
-        settleDirectorQuestion({ id: event.jobId, sessionId: event.sessionId }, question.payload, "closed", event.stateDir);
-      }
-    }
-  }
+  if (["job.completed", "job.failed", "job.cancelled"].includes(event.type)) closePendingQuestions(event);
   const paths = eventPaths(event);
   if (!fs.existsSync(paths.item) && isDirectorEventPending(event)) {
     durableJson(paths.item, { ...eventForPersistence(event), acceptedAt: event.acceptedAt ?? new Date().toISOString() });
@@ -397,6 +403,8 @@ export class DirectorPublisher {
     const event = directorEvent(job, type, payload, stateDir);
     if (!event) return null;
     retainEvent({ ...event, brokerInstance: this.instance, acceptedAt: new Date().toISOString() });
+    // Cancellation closes the job's questions above, but the caller already knows the outcome.
+    if (type === "job.cancelled") return null;
     // Start IPC in this call, independently of ordinary history commits/deltas.
     this.push(event);
     return event.eventId;

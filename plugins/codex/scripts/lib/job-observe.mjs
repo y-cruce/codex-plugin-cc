@@ -39,7 +39,7 @@ async function findJob(location, id) {
 // every option, or the note with the request it is waiting on.
 function replayRow(original, job, stateDir) {
   const p = original.payload ?? {};
-  const delivery = ["question.opened", "director.notified", "job.completed", "job.failed", "job.cancelled"].includes(original.type)
+  const delivery = ["question.opened", "director.notified", "job.completed", "job.failed"].includes(original.type)
     ? directorEvent(job, original.type, { ...p, threadId: original.identity.sessionId, turnId: original.identity.turnId }, stateDir) : null;
   const event = delivery ? { ...original, delivery } : original;
   if (event.type === "question.opened") {

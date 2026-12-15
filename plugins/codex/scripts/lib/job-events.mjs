@@ -194,7 +194,7 @@ export async function streamJobEvents(cwd, { pollMs = 2000, questionRemindMs = D
         if (job.status === "completed") {
           await emit(job, `job.${job.status}`, {}, () => `DONE ${prefix}${job.reportFile ? ` report=${job.reportFile}` : ""}`);
           lastActiveAt = now();
-        } else {
+        } else if (job.status !== "cancelled") {
           const error = job.errorMessage ?? readJob(report.workspaceRoot, job.id)?.result?.error?.message;
           await emit(job, `job.${job.status}`, {}, () => `FAILED ${prefix} ${String(error ?? "").split(/[\r\n]/)[0] || "unknown"}`);
           lastActiveAt = now();

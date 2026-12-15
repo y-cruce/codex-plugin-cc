@@ -25,7 +25,7 @@ const SLOW_PROBE_MS = 60000;
 // `director-channel.mjs confirm` exits with this when the channel did not
 // confirm, so the probe hook can report the failure instead of a confirmation.
 export const UNCONFIRMED_EXIT = 3;
-const INSTRUCTIONS = "Each message reports an event of a Codex job this session dispatched: a job completed, failed or was cancelled, "
+const INSTRUCTIONS = "Each message reports an event of a Codex job this session dispatched: a job completed, failed, "
   + "asked a question (question.opened, with the request id and every question id and option), or sent a note (director.notified). "
   + "The job attribute is the job id for the codex result, status, answer and message tools. The id attribute is stable across "
   + "replay; a crash between sending and acknowledgement may repeat it. Act as the code-director skill says. "

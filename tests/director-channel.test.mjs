@@ -57,6 +57,20 @@ test("channel messages keep job, event, stable id and owning session", () => {
   assert.equal(channelMessage({ text: " " }), null);
 });
 
+test("cancellation closes unanswered questions without sending or replaying a director event", async (t) => {
+  const h = fixture(t);
+  const publisher = h.publisher();
+  const payload = { requestId: "choice", message: "Which option?" };
+  const question = directorEvent(h.job, "question.opened", payload, h.stateDir);
+  publisher.publish(h.job, question.type, payload, h.stateDir);
+  const job = { ...h.job, status: "cancelled" };
+  assert.equal(publisher.publish(job, "job.cancelled", {}, h.stateDir), null);
+  assert.equal(readJson(eventPaths(question).question)?.status, "closed");
+  assert.deepEqual(pendingEvents(h.root, job.sessionId), []);
+  const { items } = await runIngress("reserve", { route: "pane", items: [question, { job, type: "job.cancelled", stateDir: h.stateDir }] });
+  assert.ok(items.every(item => !item.reserved && !item.pending));
+});
+
 test("an ACP completion carries the final reply from its event payload", () => {
   for (const result of [undefined, { terminal: { finalMessages: [] } }]) {
     const event = directorEvent({ id: "task-acp", sessionId: "session-acp", result }, "job.completed",

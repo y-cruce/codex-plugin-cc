@@ -86,10 +86,10 @@ test("two repository brokers push answerable questions/notes through a delta flo
     await entry.owner.request("broker/job-finish", { cwd: entry.repo, jobId: entry.job.id });
     await entry.owner.request("broker/job-finish", { cwd: entry.repo, jobId: entry.job.id });
   }
-  await waitFor(() => messages.filter((message) => message.meta.event.startsWith("job_")).length === 2);
-  assert.deepEqual(messages.filter((message) => message.meta.event.startsWith("job_")).map((message) => message.meta.event).sort(), ["job_cancelled", "job_completed"]);
+  await waitFor(() => messages.some((message) => message.meta.event === "job_completed"));
   for (const entry of repos) entry.owner.socket.destroy();
   await Promise.all(repos.map((entry) => entry.closed));
   assert.ok(repos.every((entry) => entry.broker.exitCode === 0), "outbound channel traffic must not defeat broker idle exit");
   await waitFor(() => pendingEvents(root, "owner").length === 0);
+  assert.deepEqual(messages.filter((message) => message.meta.event.startsWith("job_")).map((message) => message.meta.event), ["job_completed"]);
 });
