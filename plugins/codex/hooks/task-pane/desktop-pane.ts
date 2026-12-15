@@ -559,7 +559,9 @@ export function desktopPaneBody(ui: DesktopPaneUI, model: DesktopPaneModel) {
     ...(model.rows ? { minHeight: model.rows } : {}),
     paddingX: 'md' as const,
     paddingTop: 'sm' as const,
-    paddingBottom: 2,
+    // A row unit is 10px here: 7px sets the list's last row level with the
+    // bottom border of Desktop's chat box.
+    paddingBottom: 0.7,
   }
 
   if (!model.threads.length) {

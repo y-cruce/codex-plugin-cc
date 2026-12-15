@@ -135,7 +135,7 @@ test("desktopPaneBody aligns all plain buttons, pins bottom, renders bordered ca
   // Layout spacing and bottom pinning.
   assert.equal(tree.props.minHeight, 28);
   assert.equal(tree.props.paddingTop, "sm");
-  assert.equal(tree.props.paddingBottom, 2);
+  assert.equal(tree.props.paddingBottom, 0.7);
   assert.equal(tree.props.gap, "lg");
   const [traceBox, footerBox] = tree.children;
   assert.equal(traceBox.props.flexGrow, 1);
