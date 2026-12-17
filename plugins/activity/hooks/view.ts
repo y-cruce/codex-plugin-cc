@@ -108,8 +108,8 @@ const SVG_KIND_REVIEW = svgWrap(
   ICON_STROKE,
   2,
 )
-const SVG_KIND_DONE = svgWrap(
-  '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+const SVG_KIND_TURN = svgWrap(
+  '<path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h6"/>',
   ICON_STROKE,
   2,
 )
@@ -152,7 +152,7 @@ function kindIcon(ui: ActivityUI, kind: EntryKind) {
     case 'review':
       return iconOrGlyph(ui, SVG_KIND_REVIEW, '待过目', '◉', 12)
     case 'turn':
-      return iconOrGlyph(ui, SVG_KIND_DONE, '已完成', '✓', 12)
+      return iconOrGlyph(ui, SVG_KIND_TURN, '对话', '◌', 12)
     case 'turn_failed':
       return iconOrGlyph(ui, SVG_KIND_FAILED, '失败', '×', 12)
   }
@@ -663,10 +663,10 @@ function turnDetail(
             gap: 'xs',
             children: [
               Box({
-                flexGrow: 1,
-                children: [Text({ size: 'footnote', weight: 'medium', wrap: 'truncate-end', maxLines: 1, children: turn.title })],
+                flexGrow: 1, flexShrink: 1, minWidth: 0,
+                children: [Text({ size: 'footnote', weight: 'semibold', wrap: 'wrap', children: turn.title })],
               }),
-              Text({ size: 'caption', dimColor: true, tabular: true, children: formatCoarseTimeAgo(turn.at, now) }),
+              Box({ flexShrink: 0, children: [Text({ size: 'caption', dimColor: true, tabular: true, children: formatCoarseTimeAgo(turn.at, now) })] }),
             ],
           }),
           Text({ size: 'caption', dimColor: true, wrap: 'wrap', children: turn.summary }),
@@ -681,7 +681,7 @@ function turnDetail(
         size: 'caption',
         color: 'subtle',
         wrap: 'wrap',
-        children: `更早 ${olderCount} 个回合只计数、未保留摘要`,
+        children: `更早 ${olderCount} 轮只计数、未保留摘要`,
       }),
     )
   }
@@ -789,7 +789,7 @@ function detailStatus(entry: ActivityEntry): { label: string; color?: Color } {
     case 'review':
       return { label: '待过目', color: 'suggestion' }
     case 'turn':
-      return { label: '已完成', color: 'success' }
+      return { label: '对话记录' }
     case 'turn_failed':
       return { label: '失败', color: 'error' }
   }
@@ -805,7 +805,7 @@ function activityVerb(kind: EntryKind): string {
     case 'review':
       return '代你做了决定'
     case 'turn':
-      return '完成了回合'
+      return '更新了回复'
     case 'turn_failed':
       return '回合失败'
   }
@@ -933,7 +933,8 @@ function renderDetailPage(
     gap: 'xs',
     children: [
       Box({ flexShrink: 0, children: [Text({ size: 'heading', dimColor: true, tabular: true, children: `#${entry.number}` })] }),
-      Box({ flexShrink: 1, minWidth: 0, children: [Text({ size: 'heading', weight: 'semibold', wrap: 'wrap', children: entry.title })] }),
+      Box({ flexShrink: 1, minWidth: 0, children: [Text({ size: 'heading', weight: 'semibold', wrap: 'wrap',
+        children: entry.kind === 'turn' ? `${entry.session.title}（${entry.session.turnsTotal} 轮）` : entry.title })] }),
     ],
   })
 
@@ -1235,7 +1236,7 @@ function renderEmptyState(
               size: 'footnote',
               dimColor: true,
               wrap: 'wrap',
-              children: '等待你回答的问题、卡住的会话、待过目的决定和已完成的回合会显示在这里。运行中的工作留在任务面板。',
+              children: '等待你回答的问题、卡住的会话、待过目的决定和最近的对话会显示在这里。运行中的工作留在任务面板。',
             }),
           ]),
     ],

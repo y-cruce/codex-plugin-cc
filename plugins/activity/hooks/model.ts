@@ -188,9 +188,9 @@ function buildActiveEntries(state: ActivityState): ActivityEntry[] {
       const key = `turn:${session.sessionId}`
       if (!isMarkCleared(state, key, latest.at)) {
         const read = session.turnsUnread === 0 && isMarkRead(state, key, latest.at)
-        const countSuffix = session.turnsUnread > 0
-          ? `${session.turnsTotal} 个回合 · ${session.turnsUnread} 未读`
-          : `${session.turnsTotal} 个回合`
+        const count = session.turnsUnread > 0
+          ? `${session.turnsTotal} 轮 · ${session.turnsUnread} 未读`
+          : `${session.turnsTotal} 轮`
         entries.push({
           key,
           number: session.turnRowNumber,
@@ -198,7 +198,7 @@ function buildActiveEntries(state: ActivityState): ActivityEntry[] {
           sessionId: session.sessionId,
           session,
           at: latest.at,
-          title: `${latest.title}（${countSuffix}）`,
+          title: `${count} · ${latest.title}`,
           preview: latest.summary,
           todo: false,
           read,
@@ -620,7 +620,7 @@ export function toggleOpenRow(
 
 /** Shows the detail page of `entryKey` (marks it read and keeps it in place like an opened row). */
 export function openDetail(state: ActivityState, entryKey: string, now: number): ActivityState {
-  if (state.openedKey === entryKey) return { ...state, detailOpen: true }
+  if (state.openedKey === entryKey) return { ...markEntryRead(state, entryKey, now), detailOpen: true }
   const opened = toggleOpenRow(state, entryKey, now)
   return opened.openedKey === entryKey ? { ...opened, detailOpen: true } : state
 }

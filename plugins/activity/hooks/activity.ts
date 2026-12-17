@@ -9,6 +9,7 @@ export type Ledger = {
   items: Item[]
   failures: FailedTurnItem[]
   times: number[]
+  pendingTurn?: { turnId: string, title: string }
   lastTurn?: string
   work: number
   reminderAt?: number
@@ -56,14 +57,16 @@ export function put(data: Ledger, item: Item) {
 }
 
 export type Completed = { turnId: string, reason: 'answer' | 'aborted' | 'error' | 'refusal', answer: string, agentId?: string }
+export type TurnDisplay = { prompt: string } | 'reply'
 
-export function finishTurn(data: Ledger, e: Completed, wrap: Wrap, meaningful: boolean, number: number, now: number) {
+export function finishTurn(data: Ledger, e: Completed, wrap: Wrap, meaningful: boolean, number: number, now: number, display?: TurnDisplay) {
   if (e.agentId || e.reason === 'aborted' || e.turnId === data.lastTurn) return
   data.lastTurn = e.turnId
   const cutoff = now - WEEK
   data.items = data.items.filter(item => isOpen(item) || item.at >= cutoff)
   data.failures = data.failures.filter(f => f.at >= cutoff)
-  const summary = (wrap.recap || e.answer || '').trim().replace(/\s+/g,' ').slice(0, 400)
+  const answer = (e.answer.trim() || wrap.recap?.trim() || '').replace(/\s+/g, ' ')
+  const summary = answer.length <= 400 ? answer : answer.slice(0, 250) + ' … ' + answer.slice(-147)
   const session = data.session
   if (e.reason !== 'answer') {
     data.failures.unshift({
@@ -76,10 +79,26 @@ export function finishTurn(data: Ledger, e: Completed, wrap: Wrap, meaningful: b
   if (meaningful) data.work++
   const blocked = blockedQuestion(data, wrap, e.turnId, number, now)
   if (blocked) put(data, blocked)
+  if (!display) return blocked
+  // A dispatch-only turn can leave its first visible answer to a later push.
+  if (display !== 'reply') {
+    const title = display.prompt.trim().replace(/\s+/g, ' ').slice(0, 120) || '图片或附件'
+    data.pendingTurn = { turnId: e.turnId, title }
+  }
   if (!summary) return blocked
+  // Each user request owns one timestamp. A later answer replaces that slot
+  // even when the triggering notification only announced partial progress.
+  if (!data.pendingTurn) {
+    const latest = session.turns[0]
+    if (!latest || latest.at < cutoff) return blocked
+    latest.summary = summary
+    latest.at = data.times[0] = now
+    return blocked
+  }
   data.times = [now, ...data.times.filter(t => t >= cutoff)]
-  session.turns = [{ turnId: e.turnId, title: summary.split(/[。！？\n]/)[0]?.slice(0, 55) || '回合摘要', summary, at: now },
+  session.turns = [{ ...data.pendingTurn, summary, at: now },
     ...session.turns.filter(t => t.at >= cutoff)].slice(0, 20)
+  delete data.pendingTurn
   session.turnsTotal = data.times.length
   return blocked
 }

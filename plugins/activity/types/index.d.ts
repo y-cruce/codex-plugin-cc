@@ -94,6 +94,7 @@ export type SessionWaiting = {
 }
 
 export type TurnSummary = {
+  /** Id and prompt of the initiating user turn, retained across background replies. */
   turnId: string
   title: string
   summary: string
@@ -113,9 +114,9 @@ export type SessionRecord = {
   online: boolean
   /** Single live waiting state slot per session; overwritten on update, cleared to null on resume. */
   waiting: SessionWaiting | null
-  /** Total main turns in the 7-day window (may exceed turns.length, which retains at most 20). */
+  /** User conversations in the 7-day window, including those beyond the 20 retained summaries. */
   turnsTotal: number
-  /** Main turns completed since the user last read this session's turn row. */
+  /** Requests with a new answer or result since this row was last read. */
   turnsUnread: number
   /** Most recent turns (newest first, capped at 20). */
   turns: TurnSummary[]

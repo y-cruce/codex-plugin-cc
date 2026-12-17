@@ -1,6 +1,6 @@
 import type { EngineInterface as Api, Register, SessionCompacted, SessionState } from 'claude-code'
 import type { ActivityState, ReplyReceipt } from '../types/index.d.ts'
-import { emptyState, mergeInbox, finishTurn, newSession, planNote, put, type Ledger, type Wrap } from './activity.ts'
+import { emptyState, mergeInbox, finishTurn, newSession, planNote, put, type Ledger, type TurnDisplay, type Wrap } from './activity.ts'
 
 import { applyRecord, policy, recordTool, TOOL, versionOf, type Item } from './record.ts'
 import { allocate, sessionKey, acknowledge, deliver, readAll, retry, saveMarks, submit, updateSession } from './store.ts'
@@ -195,6 +195,8 @@ let turnId = ''
 let working = false
 let wrap: Wrap = {}
 let fromActivity = false
+let nextSource: 'person' | 'reply' | undefined
+let display: TurnDisplay | undefined
 let pendingQuestion = ''
 const polling = new Set(['mcp__codex__status', 'mcp__codex__tasks', 'TaskOutput', 'TaskList', 'TaskGet', 'ToolSearch'])
 
@@ -282,9 +284,25 @@ export const register: Register = on => {
       return { deny: String(error) }
     }
   })
+  // Use the prompt that actually entered the conversation. A submission
+  // typed over a running turn carries the old id, and can still be dropped.
+  on('session.append', { door: 'prompt' }, (_, e, next) => {
+    if (e.agentId) return next(e)
+    const origin = e.origin
+    nextSource = undefined
+    if (!e.message.isMeta && (origin.kind === 'composer' || origin.kind === 'bridge' || origin.kind === 'slack-ping')) {
+      nextSource = 'person'
+    } else if (origin.kind === 'plugin' || origin.kind === 'task-notification' ||
+               (origin.kind === 'channel' && origin.server === 'plugin:codex:director')) {
+      nextSource = 'reply'
+    }
+    return next(e)
+  })
   on('turn.start', async ($, e, next) => {
     if (!e.agentId) {
       turnId = e.turnId
+      display = nextSource === 'person' ? { prompt: e.text } : nextSource
+      nextSource = undefined
       wrap = {}
       working = false
       await ready($)
@@ -315,7 +333,7 @@ export const register: Register = on => {
       const id = await ready($)
       let number = 0
       await updateSession($, id, async data => {
-        const blocked = finishTurn(data, e, wrap, working && !fromActivity, 0, Date.now())
+        const blocked = finishTurn(data, e, wrap, working && !fromActivity, 0, Date.now(), display)
         const newRow = e.reason === 'answer' ? blocked : data.failures[0]
         if (newRow && !newRow.number) newRow.number = (number ||= await allocate($))
       })

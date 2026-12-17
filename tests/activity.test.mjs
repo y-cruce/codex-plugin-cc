@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { register } from '../plugins/activity/hooks/register.ts'
 import { applyRecord, isOpen, policy, TOOL } from '../plugins/activity/hooks/record.ts'
 import { newSession, emptyState, mergeInbox, put, finishTurn } from '../plugins/activity/hooks/activity.ts'
-import { deriveInbox } from '../plugins/activity/hooks/model.ts'
+import { deriveInbox, openDetail, closeDetail, clearReadEntries } from '../plugins/activity/hooks/model.ts'
 import { deliver, retry, submit } from '../plugins/activity/hooks/store.ts'
 
 const question = '保留旧接口吗？'
@@ -139,6 +139,72 @@ test('桌面任务按钮与活动同排，组合成功才隐藏原入口，并�
     assert.equal(tree.children[0] === tasks, available)
     assert.deepEqual(kept, available ? [activity, other] : rows)
   }
+})
+
+test('用户发言留一轮，插件唤起的新答复覆盖原结果，同一轮只算一条未读，工作回合单计', async t => {
+  const { register } = await import('../plugins/activity/hooks/register.ts?rounds')
+  let seq = 0
+  t.mock.method(Date, 'now', () => 100000 + 100 * seq)
+  const $ = host(), hooks = new Map()
+  register((name, match, fn) => hooks.set(name + (match.tool ?? ''), fn ?? match))
+  const fire = (name, e = {}) => hooks.get(name)($, e, async x => x)
+  await fire('session.start')
+  const ledger = () => $.state.get('s:A')
+  const read = (state = emptyState()) => mergeInbox(state, [ledger()], state.marks, [], false, Date.now())
+  const person = { kind: 'composer' }
+  const codex = { kind: 'plugin', name: 'codex' }
+  async function run(origin, text, answer, tool, reason = 'answer') {
+    const turnId = 't' + (++seq)
+    await fire('prompt.submit', { origin, text })
+    await fire('session.append', { door: 'prompt', origin, message: { type: 'user', content: [{type: 'text', text}] } })
+    await fire('turn.start', { turnId, text })
+    if (tool) await fire('tool.call', typeof tool === 'string' ? { tool } : tool)
+    await fire('turn.complete', { turnId, reason, answer })
+  }
+  await run({kind:'task-notification'}, '启动通知', '已加载')
+  assert.equal(ledger().times.length, 0)
+  await run(person, '如何核对日报？', '开始检查', 'Read')
+  const first = ledger().times[0]
+  let seen = closeDetail(openDetail(read(), 'turn:A', first))
+  const cleared = clearReadEntries(seen, first)
+  await run(codex, '普通通知', '')
+  assert.equal(deriveInbox(read(seen)).counts.unread, 0)
+  assert.equal(deriveInbox(read(cleared)).counts.all, 0)
+  await run(codex, 'job=a · director.notified: 正在检查', '正在核对数据', 'Read')
+  assert.equal(ledger().work, 2)
+  assert.deepEqual(ledger().times, [Date.now()])
+  const progress = read(seen)
+  assert.equal(deriveInbox(progress).counts.unread, 1)
+  assert.equal(deriveInbox(read(cleared)).counts.unread, 1)
+  assert.equal(progress.sessions.A.turns[0].title, '如何核对日报？')
+  assert.equal(progress.sessions.A.turns[0].summary, '正在核对数据')
+  await run({kind:'channel', server:'plugin:codex:director'}, '收到结果', '两列日期一致',
+    {tool:'mcp__ccd_turn__wrap_up', recap:'核对日报'})
+  const updated = read(seen)
+  assert.equal(updated.sessions.A.turnsTotal, 1)
+  assert.equal(updated.sessions.A.turnsUnread, 1)
+  assert.equal(updated.sessions.A.turns[0].turnId, 't2')
+  assert.equal(updated.sessions.A.turns[0].summary, '两列日期一致')
+  seen = closeDetail(openDetail(updated, 'turn:A', Date.now()))
+  assert.equal(deriveInbox(seen).counts.unread, 0)
+  await run({kind:'plugin',name:'other'}, '无特殊标记', '又检查了第二行')
+  assert.equal(read(seen).sessions.A.turnsUnread, 1)
+  assert.equal(ledger().session.turns[0].summary, '又检查了第二行')
+  await fire('turn.complete', {turnId: 't' + seq, reason: 'answer', answer: '同一事件重放'})
+  assert.equal(ledger().session.turns[0].summary, '又检查了第二行')
+  await run({kind:'bridge'}, '请按线路汇总', '按线路共 3 条')
+  await run(codex, '进度', '回合出错', null, 'error')
+  assert.equal(ledger().failures.length, 1)
+  assert.equal(ledger().times.length, 2)
+  assert.equal(ledger().session.turns[0].title, '请按线路汇总')
+  await run(person, '只派发差异核查', '', 'mcp__codex__dispatch')
+  assert.equal(ledger().times.length, 2)
+  const requestId = ledger().lastTurn
+  await run(codex, '任务回报', '没有差异')
+  assert.equal(ledger().times.length, 3)
+  assert.equal(ledger().session.turns[0].turnId, requestId)
+  assert.equal(ledger().session.turns[0].title, '只派发差异核查')
+  assert.equal(ledger().session.turns[1].summary, '按线路共 3 条')
 })
 
 test('实际注册的钩子只向主会话开放工具，合并定期提醒，压缩仅成功后恢复全部未结 ID',async()=>{
