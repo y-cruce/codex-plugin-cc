@@ -71,7 +71,7 @@ type State = {
   forgotten: Set<string>
   answering: boolean
   requestMtime: number
-  hasSurface: boolean
+  autoOpen: boolean
   opened: boolean
   // Placed or asked for by the person; an unasked open can wait undrawn.
   shown: boolean
@@ -1350,18 +1350,12 @@ async function pollOnce($: EngineInterface, state: State) {
     const sure = [...state.roots].every(root => !state.unreadable.has(root))
     await holdGoal($, state, active, sure, now)
     if (stale()) return
-    // Opening an open pane only retitles it, so a task dispatched while another
-    // plugin's pane was in front changed nothing on screen. Opened anew, the
-    // pane comes forward without taking the keyboard.
-    if (dispatched && state.opened && await isBehind($)) {
-      await $.ui.close({ id: PANE })
-      state.opened = false
-    }
-    // What the pane would draw, not every view the scan loaded: a repository
-    // keeps its finished jobs for weeks, so a fresh session found four threads
-    // from a fortnight ago, opened the pane for them, and drew "nothing
-    // dispatched yet" -- the list the body works from had dropped them all.
-    if (state.hasSurface && visibleThreads(state).length && !state.opened && !state.dismissed) {
+    // A terminal session can gain a Desktop client after bootstrap. Keep the
+    // user's selected tab there even when a new job would raise a terminal pane.
+    const raise = state.autoOpen && dispatched && state.opened && await isBehind($)
+    if (state.autoOpen && !state.dismissed && (!state.opened || raise) && visibleThreads(state).length &&
+        !(await $.session.surfaces()).includes('desktop')) {
+      if (raise) await $.ui.close({ id: PANE })
       state.opened = true
       const opened = await $.ui.open({ id: PANE, title: 'Codex tasks', closeOnEscape: true, rows: 24, backgroundColor: 'transparent' })
         .catch(error => {
@@ -1642,12 +1636,13 @@ function bootstrap($: EngineInterface, state: State, push: boolean): Promise<str
   }
   async function initialize() {
     const surfaces = await $.session.surfaces()
-    starting.hasSurface = surfaces.length > 0
+    // Desktop keeps the selected plugin tab until the user picks a different one.
+    starting.autoOpen = surfaces.length > 0 && !surfaces.includes('desktop')
     starting.push = push
     let version: string | undefined
     try { version = (await $.session.version())?.version } catch {}
     starting.midTurnSubmit = supportsMidTurnSubmit(version)
-    if (!starting.hasSurface && (!starting.push || !starting.midTurnSubmit)) {
+    if (!surfaces.length && (!starting.push || !starting.midTurnSubmit)) {
       throw Object.assign(new Error('no interactive session surface'), { actionRequired: true })
     }
     starting.cwd = await $.session.cwd()
@@ -1780,7 +1775,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     owners: new Map<string, string[]>(), rootIds: new Map<string, Set<string>>(), continued: new Set<string>(), asked: new Set<string>(), forgotten: new Set<string>(), generation: 0,
     answering: false, requestMtime: 0, dismissed: false, epoch: 0,
     views: new Map<string, LiveView>(), ledger: {}, saved: '{}',
-    ticks: 0, tools, since: 0, busy: false, booting: null, polling: null, pushing: null, now: Date.now(), pendingWrites: new Map(), writing: false, hasSurface: true, opened: false, shown: false, selected: null, ring: undefined, expanded: new Set<string>(),
+    ticks: 0, tools, since: 0, busy: false, booting: null, polling: null, pushing: null, now: Date.now(), pendingWrites: new Map(), writing: false, autoOpen: true, opened: false, shown: false, selected: null, ring: undefined, expanded: new Set<string>(),
     followed, unreadable: new Map<string, number>(), pending: [], toEnd: false, pinned: true, clock: '',
     monitors: new Map<string, Monitor>(), monitorProbeFailures: new Set<string>(),
     retiredMonitors: new Set<string>(), ownedMonitors: new Set<string>(), leaving: false,
@@ -1996,9 +1991,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     }
     return next(e)
   })
-  // A sibling mod can embed this button. Codex owns the pane and handles the
-  // press directly, including during a turn, without posting a slash command.
-  on('ui.render', { plugin: 'codex', component: 'tasksButton', surface: 'desktop' }, ($, e) => {
+  on('ui.render', { component: 'ContextMenu', surface: 'desktop' }, ($, e) => {
     const running = runningCount(visibleThreads(state))
     return $.ui.resolve(e).Button({
       key: 'codex_tasks_open', label: running ? `子任务 · ${running} 进行中` : '子任务', variant: 'secondary',
@@ -2006,6 +1999,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     })
   })
   on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
+    if (e.surface === 'desktop') return next(e)
     // Same list as the pane's own body: a session with nothing to show had the
     // button sitting under its prompt for as long as it ran.
     const threads = visibleThreads(state)

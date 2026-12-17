@@ -3,7 +3,7 @@ import type { ActivityState, ReplyReceipt } from '../types/index.d.ts'
 import { emptyState, mergeInbox, finishTurn, newSession, planNote, put, sessionSource, type Ledger, type TurnDisplay, type Wrap } from './activity.ts'
 
 import { applyRecord, policy, recordTool, TOOL, versionOf, type Item } from './record.ts'
-import { allocate, sessionKey, acknowledge, deliver, readAll, retry, saveMarks, submit, updateSession } from './store.ts'
+import { allocate, sessionKey, acknowledge, deliver, readAll, retry, saveMarks, submit, takeReplyNote, updateSession } from './store.ts'
 import {
   applyPendingUpdates, buildMultiAnswerText, clearEntry, clearReadEntries, closeComposer, closeDetail,
   commitComposer, deriveInbox, markAllRead, markEntryRead, markEntryUnread, openComposer, openDetail,
@@ -197,7 +197,13 @@ function actions($: Api): ActivityViewActions {
     onBackToList: () => back($),
     onStepDetail: delta => top(stepDetail(state, delta, Date.now())),
     onOpenComposer: (key, draftKey, text, askId) => change($, openComposer(state, key, draftKey, text, askId)),
-    onSubmitComposer: (key, text) => change($, commitComposer(state, key, text, Date.now())),
+    onSubmitComposer: (key, text) => {
+      const draft = state.composer
+      change($, commitComposer(state, key, text, Date.now()))
+      if (draft?.entryKey === key && text.trim()) {
+        void $.ui.focus({ requestId: PANE, key: 'act_draft_send_' + draft.draftKey }).catch(error => showError($, error))
+      }
+    },
     onCancelComposer: () => change($, closeComposer(state)),
     onAnswerAskOption: (id, version, text) => run(send($, find(id)!, version, text, 'option')),
     onSubmitAskDraft: (id, version) => run(send($, find(id)!, version, state.drafts['ask:' + id]?.text ?? '', 'draft')),
@@ -338,7 +344,7 @@ export const register: Register = on => {
   })
   // Use the prompt that actually entered the conversation. A submission
   // typed over a running turn carries the old id, and can still be dropped.
-  on('session.append', { door: 'prompt' }, (_, e, next) => {
+  on('session.append', { door: 'prompt' }, async ($, e, next) => {
     if (e.agentId) return next(e)
     const origin = e.origin
     nextSource = undefined
@@ -347,6 +353,12 @@ export const register: Register = on => {
     } else if (origin.kind === 'plugin' || origin.kind === 'task-notification' ||
                (origin.kind === 'channel' && origin.server === 'plugin:codex:director')) {
       nextSource = 'reply'
+    }
+    if (origin.kind === 'plugin' && 'name' in origin && origin.name === 'activity' && origin.asUser) {
+      fromActivity = true
+      const text = e.message.content.filter(block => block.type === 'text').map(block => block.text).join('')
+      const note = takeReplyNote(text)
+      if (note) await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: note }] } })
     }
     return next(e)
   })
@@ -427,22 +439,15 @@ export const register: Register = on => {
     }
     return next(e)
   })
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+  on('ui.render', { component: 'ContextMenu', surface: 'desktop' }, ($, e) =>
+    $.ui.resolve(e).Button({ key: 'open_activity', label: deriveInbox(state).statusBarText, onPress: () => openPane($) }))
+  on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
     if (!startup) $.clock.after(0, () => { void ready($).catch(error => showError($, error)) })
-    if (e.props.hasSurvey) return next(e)
+    if (e.surface === 'desktop' || e.props.hasSurvey) return next(e)
     const { Button, Box } = $.ui.resolve(e)
     const label = deriveInbox(state).statusBarText
-    const tasks = e.surface === 'desktop' ? await $.ui.render({ plugin: 'codex', component: 'tasksButton', props: {} }) : null
     const activity = Button({ key: 'open_activity', label, variant: 'secondary', onPress: () => { void openPane($) } })
-    const both = tasks?.type === 'Button'
-    return Box({ key: both ? 'activity_with_codex' : 'activity_only', flexDirection: 'row', justifyContent: 'flex-end',
-      gap: 'xs', children: both ? [tasks, activity] : [activity] })
-  })
-  // Suppress the standalone Codex row only when the combined row actually rendered.
-  on('ui.render', { component: 'AbovePromptList', surface: 'desktop' }, (_, e, next) => {
-    const rows = e.props.rows
-    if (!rows.some(r => r.plugin === 'activity' && r.tree.type === 'Box' && r.tree.props?.key === 'activity_with_codex')) return next(e)
-    return next({ ...e, props: { ...e.props, rows: rows.filter(r => r.plugin !== 'codex') } })
+    return Box({ key: 'activity_only', flexDirection: 'row', justifyContent: 'flex-end', children: [activity] })
   })
   on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => {
     const ui = $.ui.resolve(e) as ActivityUI

@@ -230,8 +230,8 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
       await hooks.get("tool.call:")(engine, { command }, async () => ({ stdout: "STATUS: started JOB: new-job NAME: New job" }));
       await settle(writes);
     },
-    band: async () => hooks.get("ui.render:AbovePrompt")(engine, { props: {} }, async () => {}),
-    shortcut: () => hooks.get("ui.render:tasksButton")(engine, { surface: "desktop", props: {} }),
+    band: async (surface = "terminal") => hooks.get("ui.render:AbovePrompt")(engine, { surface, props: {} }, async () => {}),
+    shortcut: () => hooks.get("ui.render:ContextMenu")(engine, { surface: "desktop", props: {} }),
     close: async (kind = "person") => hooks.get("ui.close:")(engine, { id: "codex_tasks", origin: { kind } }, async () => {}),
     end: async (reason = "resume") => hooks.get("session.end:")(engine, { reason }, async () => {}),
     prompt: async (event, next) => hooks.get("prompt.submit:")(engine, event, next),
@@ -378,8 +378,13 @@ test("task selectors complete record IDs while messages complete only running jo
 });
 
 test("Desktop shortcut counts running and waiting subtasks once each", async () => {
-  const pane = await paneHarness();
+  const pane = await paneHarness(new Map(), { isPlaced: true }, "session", { surfaces: ["desktop"] });
+  assert.equal(await pane.band("desktop"), undefined);
+  assert.equal(pane.opened.length, 0);
   assert.equal(pane.shortcut().label, "子任务 · 1 进行中");
+  await pane.shortcut().onPress();
+  await pane.close();
+  assert.equal(await pane.band("desktop"), undefined);
   for (const [id, status] of [["b", "waiting-for-answer"], ["c", "queued"], ["d", "completed"]]) {
     const viewPath = pane.viewPath.replace("record-a", "record-" + id);
     const row = { ...pane.listing[0], id: "record-" + id, recordId: "record-" + id, jobId: "job-" + id, viewPath, status };
@@ -858,6 +863,9 @@ test("a pane behind another plugin's comes forward for a new task and for the co
   await round("job-c");
   assert.equal(pane.opened.length, 2);
   assert.equal(pane.opened[1].focus, undefined, "the keyboard stays with the prompt");
+  options.surfaces = ["terminal", "desktop"];
+  await round("job-desktop");
+  assert.equal(pane.opened.length, 2, "a Desktop client that joined later keeps its selected tab");
   assert.doesNotMatch((await pane.command("")).text, /closed/);
   assert.equal(pane.opened[2].focus, true);
   await pane.close();

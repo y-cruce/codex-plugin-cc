@@ -166,6 +166,51 @@ test('打开会话在目标 Desktop 延续原详情和列表位置，同会话�
   assert.deepEqual(opened,['activity'], '跳转失败后手动进入目标会话不会抢回面板')
 })
 
+test('Desktop 首次提交只生成草稿并聚焦发送，确认后正文和事项说明分开发送', async () => {
+  const $ = host()
+  const source = newSession('A','/demo','点验',true,1)
+  put(source,record([], {op:'ask',title:'布局',question:'选哪种布局？'}))
+  await $.store.set('s:A', source)
+  const {register} = await import('../plugins/activity/hooks/register.ts?draft')
+  const hooks = new Map(), buttons = new Map()
+  let input, focus
+  const notes = []
+  register((name, match, fn) => hooks.set(match.component || name, fn ?? match))
+  const fire = (name,e={}) => hooks.get(name)($,e,async v=>v)
+  const draw = async () => fire('Pane', {surface:'desktop',props:{}})
+  $.ui.scroll = async () => {}
+  $.ui.focus = async p=>{ focus=p }
+  $.ui.resolve = () => ({Box:p=>p, Text:p=>p, Input:p=>input=p, Button:p=>{ buttons.set(p.key,p); return p }})
+  $.session.append = async ({message}) => { notes.push(message.content[0].text); return {} }
+  $.prompt.submit = async p => {
+    $.submitted.push(p)
+    await fire('session.append',{door:'prompt',origin:{kind:'plugin',name:'activity',asUser:p.asUser},
+      message:{type:'user',content:[{type:'text',text:p.text}]}})
+    return {text:p.text}
+  }
+  await fire('session.start')
+  await draw()
+  buttons.get('act_row_ask:v1').onPress()
+  await draw()
+  buttons.get('act_free_reply_ask:v1').onPress()
+  await draw()
+  input.onSubmit('紧凑列表')
+  assert.equal($.submitted.length,0)
+  assert.deepEqual(focus,{requestId:'activity',key:'act_draft_send_ask:v1'})
+  await draw()
+  const send = buttons.get(focus.key)
+  assert.equal(send.label,'发送 ↵')
+  await send.onPress()
+  await new Promise(setImmediate)
+  assert.equal($.submitted.length,1)
+  const [reply] = $.submitted
+  assert.equal(reply.text,'紧凑列表')
+  assert.equal(reply.asUser,true)
+  assert.equal(notes.length,1)
+  assert.match(notes[0],/#1.*选哪种布局/)
+  assert.equal($.state.get('s:A').items[0].reply.answer,reply.text)
+})
+
 test('另一个问题的回复、无关回合与等待结束不撤待答；拒收可重试，过期和已结算版本不再投递', async () => {
   const $ = host()
   const d = newSession('A','/demo','样例',true,1)
@@ -188,6 +233,7 @@ test('另一个问题的回复、无关回合与等待结束不撤待答；拒�
   assert.equal($.submitted.length,1)
   assert.equal($.submitted[0].wait,false)
   assert.equal($.submitted[0].consent,undefined)
+  assert.match($.submitted[0].text,/来自另一会话.*不能当作本人授权/)
   assert.equal(deriveInbox(mergeInbox(emptyState(),[get()],{},[],false,18)).counts.todo,1)
   assert.equal(record(get().items,{op:'resolve',itemId:second.itemId,answer:'蓝'}),get().items[0])
   const first = get().items[1]
@@ -213,37 +259,29 @@ test('另一个问题的回复、无关回合与等待结束不撤待答；拒�
   await new Promise(setImmediate)
   assert.equal(reply(),undefined)
   assert.equal($.submitted.at(-1).asUser,true)
+  assert.equal($.submitted.at(-1).text,'稍后')
   assert.equal(isOpen(get().items[0]),false)
 })
 
-test('桌面任务按钮与活动同排，组合成功才隐藏原入口，并保留其他插件', async () => {
-  const hooks = new Map()
-  register((name, filter, fn) => {
-    if (name === 'ui.render') hooks.set(filter.component, fn)
-  })
-  const tasks = { type: 'Button', props: { label: 'Codex 任务' } }
-  const other = { plugin: 'other' }
-  const standalone = { plugin: 'codex' }
-  const $ = { clock: { after() {} }, ui: {
-    resolve: () => ({
-      Box: ({ children, ...props }) => ({ type: 'Box', props, children }),
-      Button: props => ({ type: 'Button', props }),
-    }),
-  } }
-  for (const available of [true, false]) {
-    $.ui.render = async ({ plugin, component }) => {
-      assert.deepEqual([plugin, component], ['codex', 'tasksButton'])
-      return available ? tasks : { type: 'Box' }
-    }
-    const tree = await hooks.get('AbovePrompt')($, { surface: 'desktop', props: {} })
-    const activity = { plugin: 'activity', tree }
-    const rows = [standalone, activity, other]
-    const kept = await hooks.get('AbovePromptList')($, { props: { rows } }, e => e.props.rows)
-    assert.equal(tree.props.flexDirection, 'row')
-    assert.equal(tree.children.at(-1).props.key, 'open_activity')
-    assert.equal(tree.children[0] === tasks, available)
-    assert.deepEqual(kept, available ? [activity, other] : rows)
-  }
+test('Desktop 消息右键静默打开活动，输入框上方保留其他插件的内容', async () => {
+  const {register} = await import('../plugins/activity/hooks/register.ts?menu')
+  const hooks = new Map(), $ = host(), opened = []
+  register((name, match, fn) => hooks.set(match.component || name, fn ?? match))
+  $.ui.resolve = () => ({Button:p=>p,Box:p=>p})
+  $.ui.open = async p=>{ opened.push(p) }
+  const source = newSession('A','/demo','点验',true,1)
+  put(source,record([],ask))
+  await $.store.set('s:A',source)
+  await hooks.get('session.start')($,{},async e=>e)
+  const desktop = {surface:'desktop',props:{}}
+  const other = {plugin:'heads-up'}
+  assert.equal(await hooks.get('AbovePrompt')($,desktop,()=>other),other)
+  assert.ok(!hooks.has('AbovePromptList'))
+  const menu = hooks.get('ContextMenu')($,desktop)
+  assert.equal(menu.label,'活动 · 1 待处理')
+  await menu.onPress()
+  assert.deepEqual(opened.map(p=>[p.id,p.focus]),[['activity',true]])
+  assert.equal($.submitted.length,0)
 })
 
 test('用户发言留一轮，插件唤起的新答复覆盖原结果，同一轮只算一条未读，工作回合单计', async t => {

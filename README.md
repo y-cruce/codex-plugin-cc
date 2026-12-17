@@ -306,12 +306,13 @@ Opens or closes the tasks pane for this session. Select a task by its row number
 or a case-insensitive part of its name. Live rows are reconciled with job files
 and live views on each poll.
 
-In Claude Desktop with the Activity mod, click **子任务** beside **活动**
-to open or focus the tasks pane. The count includes running tasks and those
-waiting for an answer in this session. The button works with an empty queue
-and leaves the chat and its draft untouched.
+In Claude Desktop, right-click a chat message and choose **子任务** to open the
+tasks pane. The count includes running tasks and those waiting for an answer
+in this session. The Activity plugin adds **活动** to the same menu. Switch
+between open panes with their native tabs. New tasks leave the selected tab
+in place.
 
-Claude Desktop 加载配套的 Activity 模组后，点击「活动」左边的「子任务」即可打开或切回任务面板。「子任务 · 2 进行中」统计本会话正在运行和等待回答的任务。数量为零时只显示「子任务」。点击会保留聊天草稿，不会发送命令或产生聊天回执。
+在 Claude Desktop 里右键点击一条聊天消息，选择「子任务」即可打开或切回任务面板。「子任务 · 2 进行中」统计本会话正在运行和等待回答的任务。数量为零时只显示「子任务」。安装 Activity 后，同一菜单还会显示「活动」。两个面板都打开后，点击右侧原生标签即可切换。新任务会保留当前标签，使用菜单也会保留聊天草稿。
 
 When a thread continues, its list row and name completions show the latest task name.
 

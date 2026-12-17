@@ -1,6 +1,6 @@
 import type { EngineInterface as Api } from 'claude-code'
 import type { EntryMark, ReplyReceipt } from '../types/index.d.ts'
-import { currentItem, LIVE, replyText, settle, type Ledger, type Reply } from './activity.ts'
+import { currentItem, LIVE, replyContext, settle, type Ledger, type Reply } from './activity.ts'
 import { type Item, versionOf } from './record.ts'
 
 type Marks = Record<string, EntryMark>
@@ -60,6 +60,17 @@ export async function acknowledge($: Api, review: Item) {
 }
 
 const delivering = new Set<string>()
+// Desktop can bypass the sending plugin's prompt.submit hook. Bind the note
+// when the reply actually enters this session, not when the user starts editing.
+const notes = new Map<Reply, string>()
+
+export function takeReplyNote(text: string) {
+  for (const [reply, note] of notes) {
+    if (reply.answer !== text) continue
+    notes.delete(reply)
+    return note
+  }
+}
 
 // Never convert a relay into a personal authorization. Only an actual local press supplies consent.
 export async function deliver($: Api, r: Reply, localPress = false) {
@@ -82,10 +93,11 @@ export async function deliver($: Api, r: Reply, localPress = false) {
       await $.store.delete(key)
       return
     }
-    const text = replyText(item, r, owner.items)
+    const note = replyContext(item, r)
+    if (localPress) notes.set(r, note)
     const submitted = $.prompt.submit(localPress
-      ? { text, consent: '用户点击活动面板中的回复按钮', asUser: true }
-      : { text, wait: false })
+      ? { text: r.answer, consent: '用户在活动中提交回复', asUser: true }
+      : { text: r.answer + '\n' + note, wait: false })
     // Start the authenticated submit under the press. Its promise can wait for an entire
     // running turn, so only the settlement continues after the 10-second handler returns.
     const done = finishDelivery($, r, submitted)
@@ -98,6 +110,7 @@ export async function deliver($: Api, r: Reply, localPress = false) {
 
 async function finishDelivery($: Api, r: Reply, submitted: ReturnType<Api['prompt']['submit']>) {
   const result = await submitted.catch(() => ({ drop: '未送达' }))
+  notes.delete(r)
   if (result.drop !== undefined) {
     await $.store.set(replyKey(r), { ...r, deliveryStatus: 'pending_retry', note: '发送未被接受' })
     return

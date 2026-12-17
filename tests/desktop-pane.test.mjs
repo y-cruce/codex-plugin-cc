@@ -97,7 +97,7 @@ function sampleView(overrides = {}) {
 test("Desktop shortcut opens the Codex pane even when empty, without running a chat command", async () => {
   let draw;
   registerTaskPane((event, matcher, fn) => {
-    if (event === "ui.render" && matcher.plugin === "codex" && matcher.component === "tasksButton") draw = fn;
+    if (event === "ui.render" && matcher.surface === "desktop" && matcher.component === "ContextMenu") draw = fn;
   }, new Set(), undefined, false);
   const opened = [];
   const $ = { ui: {

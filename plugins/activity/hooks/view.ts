@@ -210,7 +210,7 @@ function draftBlock(
         flexWrap: 'wrap',
         gap: 'xs',
         children: [
-          Button({ key: `act_draft_send_${draftKey}`, label: sendLabel, variant: 'primary', onPress: onSend }),
+          Button({ key: `act_draft_send_${draftKey}`, label: sendLabel + ' ↵', variant: 'primary', onPress: onSend }),
           Button({ key: `act_draft_edit_${draftKey}`, label: '重写', onPress: onEdit }),
           Button({ key: `act_draft_clear_${draftKey}`, label: '清空', dimColor: true, onPress: onClear }),
         ],
