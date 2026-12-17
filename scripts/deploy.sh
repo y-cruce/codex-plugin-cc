@@ -117,6 +117,13 @@ else
   echo "   heads-up@y-cruce-codex not installed yet; skipping update (install with: claude plugin install heads-up@y-cruce-codex)"
 fi
 
+if is_installed "activity@y-cruce-codex"; then
+  claude plugin update activity@y-cruce-codex
+  [ -d "$CACHE_ROOT/activity/$VERSION" ] || { echo "no installed copy at $CACHE_ROOT/activity/$VERSION" >&2; exit 1; }
+else
+  echo "   activity@y-cruce-codex not installed yet; skipping update (install with: claude plugin install activity@y-cruce-codex)"
+fi
+
 echo
 echo "$(git log --oneline -1)"
 echo "Restart Claude Code to pick up $VERSION."

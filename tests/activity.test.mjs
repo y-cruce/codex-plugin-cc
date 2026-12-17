@@ -1,0 +1,204 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { register } from '../plugins/activity/hooks/register.ts'
+import { applyRecord, isOpen, policy, TOOL } from '../plugins/activity/hooks/record.ts'
+import { newSession, emptyState, mergeInbox, put, finishTurn } from '../plugins/activity/hooks/activity.ts'
+import { deriveInbox } from '../plugins/activity/hooks/model.ts'
+import { deliver, retry, submit } from '../plugins/activity/hooks/store.ts'
+
+const question = '保留旧接口吗？'
+const ask = { op: 'ask', title: '兼容性', question, options: [{label:'保留', recommended:true}, {label:'移除'}] }
+const decision = { op:'decision', title:'兼容期', decision:'保留两周', reason:'按已有迁移约定', impact:'推迟移除日期' }
+const record = (items, input, callId = 'v1') => applyRecord(items, input, 'A', 't1', callId, 1, 10).item
+
+test('同题保留 ID，问题和选项变化才变更版本，模型不能代替用户过目', () => {
+  const first = record([], ask)
+  for (const input of [{itemId:'v1', context:'新背景'}, {...ask, question:' 保留旧接口吗?' }]) {
+    const same = record([first], {op:'ask', ...input}, 'v2')
+    assert.equal(same.itemId, first.itemId)
+    assert.equal(same.askId, first.askId)
+    assert.deepEqual(same.options, first.options)
+  }
+  const updated = record([first], {op:'ask', itemId:'v1', question}, 'v2')
+  assert.equal(updated.askId,'v2')
+  assert.deepEqual(updated.options,[])
+  assert.equal(record([first], {...ask, multiSelect:true}, 'v3').askId,'v3')
+  for (const arg of [{answer:'保留'}, {withdrawReason:'已取消'}]) {
+    assert.equal(isOpen(record([updated], {op:'resolve', itemId:'v1', ...arg})),false)
+  }
+  const review = record([], decision, 'd1')
+  for (const wrong of [
+    {op:'resolve', itemId:'d1', answer:'好'}, {op:'resolve', itemId:'v1'}, {op:'resolve', itemId:'v1', answer:'好', withdrawReason:'取消'},
+    {op:'resolve', itemId:'找不到', answer:'好'}, {op:'ask',itemId:'v1', options:ask.options},
+    {...ask,question:'问\n题？'}, {...ask,question:'问'.repeat(140)+'？'},
+    {...ask,options:[...ask.options,{label:'再等',recommended:true}]}, {...decision,reason:''}
+  ]) assert.throws(()=>record([first,review], wrong))
+  assert.equal(record([],{op:'ask',title:'边界',question:'问'.repeat(139)+'？'}).options.length,0)
+})
+
+function host() {
+  const state = new Map(), version = new Map(), submitted = []
+  return {
+    submitted, state,
+    store: {
+      async get(k, opts) {
+        const value=structuredClone(state.get(k))
+        return opts?.isVersioned ? {value,version:version.get(k)??0}: value
+      },
+      async set(k,v,opts) {
+        const n=version.get(k)??0
+        if (opts && opts.ifVersion!==n) return {isSet:false}
+        state.set(k,structuredClone(v)); version.set(k,n+1)
+        return {isSet:true}
+      },
+      async delete(k) { state.delete(k); version.delete(k) },
+      async keys() {return [...state.keys()]}
+    },
+    session:{id:async()=>'A',root:async()=>'/demo',surfaces:async()=>['desktop']},
+    process:{run:async()=>({exitCode:2})}, command:{register:async()=>{}}, clock:{every(){}},
+    tool:{register:async()=>{}}, ui:{invalidate(){},toast(){},log(){}},
+    prompt:{submit:async prompt => { submitted.push(prompt); return {text:prompt.text} }},
+  }
+}
+
+test('另一个问题的回复、无关回合与等待结束不撤待答；拒收可重试，过期和已结算版本不再投递', async () => {
+  const $ = host()
+  const d = newSession('A','/demo','样例',true,1)
+  put(d,record([],ask))
+  const completed = id => ({reason:'answer',turnId:id,answer:'本轮结束'})
+  finishTurn(d,completed('t1'),{blocked:true,ask:question},true,2,15)
+  assert.equal(d.items.length,1)
+  finishTurn(d,completed('t2'),{blocked:true,ask:'什么颜色？',actions:[{label:'蓝'},{action:'command',label:'打开'}]},false,3,16)
+  finishTurn(d,completed('t3'),{},false,4,17)
+  const second=d.items[0]
+  assert.deepEqual(second.options,[{label:'蓝'}])
+  await $.store.set('s:A',d)
+  const get = () => $.state.get('s:A')
+  const reply = () => [...$.state].find(([k])=>k.startsWith('reply:'))?.[1]
+  await submit($,'B',second,'t2','蓝','option')
+  await assert.rejects(submit($,'A', second,'t2','绿','draft'),/已有回复/)
+  const pending = reply()
+  await deliver($,pending)
+  await deliver($,pending)
+  assert.equal($.submitted.length,1)
+  assert.equal($.submitted[0].wait,false)
+  assert.equal($.submitted[0].consent,undefined)
+  assert.equal(deriveInbox(mergeInbox(emptyState(),[get()],{},[],false,18)).counts.todo,1)
+  assert.equal(record(get().items,{op:'resolve',itemId:second.itemId,answer:'蓝'}),get().items[0])
+  const first = get().items[1]
+  await submit($,'B',first,'v1','保留','option')
+  const next=record(get().items,{op:'ask',itemId:'v1',question:'移除旧接口吗？'},'v2')
+  put(get(),next)
+  await deliver($,reply())
+  assert.equal($.submitted.length,1)
+  assert.equal(reply(),undefined)
+  assert.equal(get().items[0].supersededReplies[0].answer,'保留')
+  const accept=$.prompt.submit
+  $.prompt.submit=async()=>({drop:'未送达'})
+  await submit($,'A',next,'v2','稍后','draft')
+  await new Promise(setImmediate)
+  assert.equal(reply().deliveryStatus,'pending_retry')
+  assert.equal(isOpen(get().items[0]),true)
+  let resume
+  $.prompt.submit = prompt => new Promise(resolve => { resume = () => resolve(accept(prompt)) })
+  await retry($,'A',{...next,reply:reply()})
+  assert.equal(reply().deliveryStatus,'sending')
+  assert.equal(isOpen(get().items[0]),true)
+  resume()
+  await new Promise(setImmediate)
+  assert.equal(reply(),undefined)
+  assert.equal($.submitted.at(-1).asUser,true)
+  assert.equal(isOpen(get().items[0]),false)
+})
+
+test('桌面任务按钮与活动同排，组合成功才隐藏原入口，并保留其他插件', async () => {
+  const hooks = new Map()
+  register((name, filter, fn) => {
+    if (name === 'ui.render') hooks.set(filter.component, fn)
+  })
+  const tasks = { type: 'Button', props: { label: 'Codex 任务' } }
+  const other = { plugin: 'other' }
+  const standalone = { plugin: 'codex' }
+  const $ = { clock: { after() {} }, ui: {
+    resolve: () => ({
+      Box: ({ children, ...props }) => ({ type: 'Box', props, children }),
+      Button: props => ({ type: 'Button', props }),
+    }),
+  } }
+  for (const available of [true, false]) {
+    $.ui.render = async ({ plugin, component }) => {
+      assert.deepEqual([plugin, component], ['codex', 'tasksButton'])
+      return available ? tasks : { type: 'Box' }
+    }
+    const tree = await hooks.get('AbovePrompt')($, { surface: 'desktop', props: {} })
+    const activity = { plugin: 'activity', tree }
+    const rows = [standalone, activity, other]
+    const kept = await hooks.get('AbovePromptList')($, { props: { rows } }, e => e.props.rows)
+    assert.equal(tree.props.flexDirection, 'row')
+    assert.equal(tree.children.at(-1).props.key, 'open_activity')
+    assert.equal(tree.children[0] === tasks, available)
+    assert.deepEqual(kept, available ? [activity, other] : rows)
+  }
+})
+
+test('实际注册的钩子只向主会话开放工具，合并定期提醒，压缩仅成功后恢复全部未结 ID',async()=>{
+  const $=host(), hooks=new Map()
+  register((name,match,fn)=>{
+    hooks.set(name+(match.tool??''),fn??match)
+  })
+  const call=(name,e={},next=async x=>x)=>hooks.get(name)($,e,next)
+  const user = {text:'继续',origin:{kind:'composer'}}
+  await call('session.start')
+  const original={sections:[{id:'system',scope:'shared',text:'原有规则'}]}
+  const compose=(tools,traits=[])=>call('prompt.compose',{tools,traits},async()=>original)
+  assert.deepEqual((await compose([TOOL])).sections,[...original.sections,{id:'activity:policy',scope:'session',text:policy}])
+  assert.equal(await compose([]),original)
+  assert.equal(await compose([TOOL],['teammate']),original)
+  assert.equal((await call('tool.offer'+TOOL,{agentId:'child'})).isOffered,false)
+  assert.ok((await call('tool.call'+TOOL,{agentId:'child',...ask})).deny)
+  for(let i=0;i<6;i++){
+    const arg={...ask,question:'问题'+i+'？',tool:TOOL,tool_use_id:'id'+i}
+    assert.ok((await call('tool.call'+TOOL,arg)).result)
+  }
+  const seq=$.state.get('sequence')
+  await call('tool.call'+TOOL,{...ask,question:'问题1？',tool:TOOL,tool_use_id:'duplicate'})
+  assert.equal($.state.get('sequence'),seq)
+  await call('session.state',{status:'waiting',waitingFor:'input needed'})
+  assert.ok($.state.get('s:A').session.waiting)
+  await call('session.state',{status:'idle'})
+  assert.equal($.state.get('s:A').session.waiting,null)
+  assert.equal($.state.get('s:A').items.filter(isOpen).length,6)
+  const count=out=>out.context?.[0]?.match(/id[0-5] #/g)?.length
+  const first=await call('prompt.submit',user)
+  assert.equal(count(first),5)
+  assert.match(first.context[0],/id5 #[^\n]*问题5？/)
+  assert.match(first.context[0],/id1 #[^\n]*问题1？/)
+  assert.equal((await call('prompt.submit',user)).context,undefined)
+  const turn=async (id,tool,opts={})=>{
+    await call('turn.start',{turnId:id,...opts})
+    await call('tool.call',{tool,...opts})
+    await call('turn.complete',{turnId:id,reason:'answer',answer:'好',...opts})
+  }
+  await turn('child','Read',{agentId:'x'})
+  await turn('status','mcp__codex__status')
+  await turn('notification','mcp__ccd_turn__wrap_up')
+  for(let i=0;i<4;i++) await turn('work'+i,'Read')
+  assert.equal((await call('prompt.submit',user)).context,undefined)
+  await turn('work4','Edit')
+  await call('tool.call'+TOOL,{tool:TOOL,op:'resolve',itemId:'id4',answer:'明确回答'})
+  const reminder=await call('prompt.submit',user)
+  assert.equal(reminder.context.length,1)
+  assert.match(reminder.context[0],/请补登/)
+  assert.doesNotMatch(reminder.context[0],/id4 #/)
+  assert.equal((await call('prompt.submit',user)).context,undefined)
+  await call('tool.call'+TOOL,{tool:TOOL,tool_use_id:'id6',...decision})
+  const compact=(trigger,reply,agentId)=>call('session.compact',{trigger,agentId},async()=>reply)
+  for(const [trigger,out,child] of [['precompute',{messages:[]}],['manual',{skip:'跳过'}],['auto',{messages:[]},'child']]) {
+    assert.equal(await compact(trigger,out,child),out)
+  }
+  const result=await compact('manual',{messages:[]})
+  assert.equal(result.messages.length,1)
+  assert.equal(result.messages[0].text.match(/id\d #/g).length,6)
+  assert.doesNotMatch(result.messages[0].text,/id4 #/)
+  assert.equal((await call('prompt.submit',user)).context,undefined)
+})

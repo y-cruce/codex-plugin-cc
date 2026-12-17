@@ -94,6 +94,24 @@ function sampleView(overrides = {}) {
   };
 }
 
+test("Desktop shortcut opens the Codex pane even when empty, without running a chat command", async () => {
+  let draw;
+  registerTaskPane((event, matcher, fn) => {
+    if (event === "ui.render" && matcher.plugin === "codex" && matcher.component === "tasksButton") draw = fn;
+  }, new Set(), undefined, false);
+  const opened = [];
+  const $ = { ui: {
+    resolve: fakeUi,
+    open: async (pane) => { opened.push(pane); return { isPlaced: true }; },
+  } };
+  const button = draw($, { surface: "desktop", props: {} });
+  assert.equal(button.props.label, "Codex 任务");
+  await button.props.onPress();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].id, "codex_tasks");
+  assert.equal(opened[0].focus, true);
+});
+
 test("formatQuestion and formatAnswer clean protocol metadata, _other duplicates, and notes", () => {
   const rawQ = "Question request=question:abc ids=q1,q1_other: [q1] Should greet.mjs use Chinese or English? Options: (Recommended) Chinese — default; English — fallback. | [q1_other] Optional free-form answer to: Should greet.mjs use Chinese or English?";
   const formattedQ = formatQuestion(rawQ);

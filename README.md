@@ -306,6 +306,12 @@ Opens or closes the tasks pane for this session. Select a task by its row number
 or a case-insensitive part of its name. Live rows are reconciled with job files
 and live views on each poll.
 
+In Claude Desktop with the Activity mod, click **Codex 任务** beside **活动**
+to open or focus the tasks pane. The button works with an empty queue and
+leaves the chat and its draft untouched.
+
+Claude Desktop 加载配套的 Activity 模组后，点击「活动」左边的「Codex 任务」即可打开或切回任务面板。没有任务时也能打开，聊天草稿会保留，点击不会发送命令或产生聊天回执。
+
 When a thread continues, its list row and name completions show the latest task name.
 
 线程续接后，列表名称和名称补全随最新实际任务名称更新。

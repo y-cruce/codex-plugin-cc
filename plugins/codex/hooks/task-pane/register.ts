@@ -1411,6 +1411,15 @@ async function pollOnce($: EngineInterface, state: State) {
   }
 }
 
+async function openTasksFromButton($: EngineInterface, state: State) {
+  state.opened = true
+  state.dismissed = false
+  if (state.key) writeStore($, state, `${state.key}:dismissed`, false)
+  const opened = await $.ui.open({ id: PANE, title: 'Codex tasks', focus: true, closeOnEscape: true, rows: 24, backgroundColor: 'transparent' })
+  state.shown = opened.isPlaced === true
+  if (opened.isPlaced === false) $.ui.toast(`Codex tasks · could not show pane: ${opened.reason}`)
+}
+
 // `state.shown` says the pane was drawn, not that its tab is the one in front.
 async function isBehind($: EngineInterface): Promise<boolean> {
   return (await $.ui.panes()).some(pane => pane.id === PANE && pane.isPlaced && !pane.isShown)
@@ -1983,6 +1992,13 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     }
     return next(e)
   })
+  // A sibling mod can embed this button. Codex owns the pane and handles the
+  // press directly, including during a turn, without posting a slash command.
+  on('ui.render', { plugin: 'codex', component: 'tasksButton', surface: 'desktop' }, ($, e) =>
+    $.ui.resolve(e).Button({
+      key: 'codex_tasks_open', label: 'Codex 任务', variant: 'secondary',
+      onPress: () => openTasksFromButton($, state),
+    }))
   on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
     // Same list as the pane's own body: a session with nothing to show had the
     // button sitting under its prompt for as long as it ran.
@@ -1995,14 +2011,7 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
     return Box({ children: [Button({
       key: 'codex_tasks_open', plain: true,
       label: `Codex tasks${activity ? ` · ${activity}` : ''}`,
-      onPress: async () => {
-        state.opened = true
-        state.dismissed = false
-        if (state.key) writeStore($, state, `${state.key}:dismissed`, false)
-        const opened = await $.ui.open({ id: PANE, title: 'Codex tasks', focus: true, closeOnEscape: true, rows: 24, backgroundColor: 'transparent' })
-        state.shown = opened.isPlaced === true
-        if (opened.isPlaced === false) $.ui.toast(`Codex tasks · could not show pane: ${opened.reason}`)
-      },
+      onPress: () => openTasksFromButton($, state),
     })] })
   })
   // Tab walks the list at the pane's foot and a task is chosen by landing on
