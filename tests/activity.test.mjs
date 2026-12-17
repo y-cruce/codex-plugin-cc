@@ -108,6 +108,64 @@ test('Desktop 预热后绑定正式目录、名称和来源，重载修正已存
   assert.deepEqual(identity(), expected)
 })
 
+test('打开会话在目标 Desktop 延续原详情和列表位置，同会话与普通切换不重开', async () => {
+  const $ = host()
+  const source = newSession('B', '/demo', '目标', true, 1)
+  put(source, applyRecord([], decision, 'B', 't1', 'd', 2, Date.now()).item)
+  finishTurn(source, {turnId:'t1', reason:'answer', answer:'另有结果'}, {}, false, 0, Date.now(), {prompt:'进度'})
+  await $.store.set('s:B', source)
+  const opened = [], jumps = [], buttons = new Map()
+  $.process.run = async args => {
+    if (args.includes('--click')) jumps.push(args.at(-1))
+    return {exitCode:0, stdout:JSON.stringify({title:args.at(-1), token:args.at(-1)})}
+  }
+  $.ui.open = async pane => { opened.push(pane.id); return {isPlaced:true} }
+  $.ui.scroll = async () => {}
+  $.ui.resolve = () => ({Box: p=>p, Text: p=>p, Button: p=>{ buttons.set(p.key,p.onPress); return p }})
+  async function session(id) {
+    const { register } = await import('../plugins/activity/hooks/register.ts?jump-' + id)
+    const hooks = new Map()
+    const api = {...$, session:{...$.session, id:async()=>id}}
+    register((name, match, fn) => hooks.set(match.component || name, fn ?? match))
+    const fire = (name, e={}) => hooks.get(name)?.(api, e, async v=>v)
+    await fire('session.start')
+    const press = async key => {
+      buttons.clear()
+      await fire('Pane', {props:{}})
+      assert.ok(buttons.has(key), key)
+      await buttons.get(key)()
+    }
+    return {fire,press}
+  }
+  const a = await session('A'), b = await session('B')
+  await a.press('act_tab_review')
+  await a.fire('ui.scroll', {origin:{kind:'person'},offset:12})
+  await a.press('act_row_review:d')
+  await a.fire('ui.scroll', {origin:{kind:'person'},offset:4})
+  await a.press('act_open_session_review:d')
+  const marks = structuredClone($.state.get('marks'))
+  const attach = () => b.fire('session.attach', {surface:'desktop'})
+  await attach()
+  assert.deepEqual(opened,['activity'])
+  assert.equal((await b.fire('ui.scroll', {origin:{kind:'plugin'}})).offset,4)
+  await b.press('act_open_session_review:d')
+  assert.deepEqual(jumps,['B'])
+  await b.press('act_detail_back')
+  assert.equal((await b.fire('ui.scroll', {origin:{kind:'plugin'}})).offset,12)
+  await b.press('act_row_review:d')
+  assert.ok(!buttons.has('act_row_turn:B'), '返回待过目筛选')
+  await attach()
+  assert.deepEqual(opened,['activity'])
+  assert.deepEqual($.state.get('marks'),marks)
+  assert.equal($.submitted.length,0)
+
+  const bridge = $.process.run
+  $.process.run = args => args.includes('--click') ? {exitCode:1} : bridge(args)
+  await a.press('act_open_session_review:d')
+  await attach()
+  assert.deepEqual(opened,['activity'], '跳转失败后手动进入目标会话不会抢回面板')
+})
+
 test('另一个问题的回复、无关回合与等待结束不撤待答；拒收可重试，过期和已结算版本不再投递', async () => {
   const $ = host()
   const d = newSession('A','/demo','样例',true,1)

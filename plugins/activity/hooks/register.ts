@@ -47,11 +47,42 @@ async function lookup($: Api, id: string) {
   if (out.exitCode === 0) return JSON.parse(out.stdout) as { title: string, cwd: string, token: string }
 }
 
+// Each Desktop conversation has its own plugin instance and selected pane.
+type Jump = {
+  at: number, offset: number, listOffset: number
+  view: Pick<ActivityState, 'filter' | 'openedKey' | 'openedSnapshot' | 'keptWhileUnread' | 'committedRanks' | 'frozen'>
+}
+
 async function openSession($: Api, id: string) {
+  if (id === me) return
   const target = await lookup($, id)
   if (!target?.token) throw new Error('本机没有对应的 Desktop 会话')
-  const clicked = await $.process.run(['/usr/local/bin/dbus-notify-bridge.py','--click',target.token], {timeoutMs: 10000})
-  if (clicked.exitCode !== 0) throw new Error('切换会话失败')
+  const key = 'jump:' + id
+  const { filter, openedKey, openedSnapshot, keptWhileUnread, committedRanks, frozen } = state
+  const view = { filter, openedKey, openedSnapshot, keptWhileUnread, committedRanks, frozen }
+  await $.store.set(key, { at: Date.now(), offset, listOffset, view } satisfies Jump)
+  try {
+    const clicked = await $.process.run(['/usr/local/bin/dbus-notify-bridge.py','--click',target.token], {timeoutMs: 10000})
+    if (clicked.exitCode !== 0) throw new Error('切换会话失败')
+  } catch (error) {
+    await $.store.delete(key)
+    throw error
+  }
+}
+
+async function resumeDetail($: Api) {
+  const key = 'jump:' + await $.session.id()
+  const jump = await $.store.get(key) as Jump | undefined
+  if (!jump) return
+  await $.store.delete(key)
+  if (Date.now() - jump.at > 15000) return
+  await ready($)
+  // Restore navigation only. Reopening via openDetail would mark newer replies read.
+  const { ledgers, marks, replies } = await readAll($)
+  state = mergeInbox({ ...state, ...jump.view, detailOpen: true, composer: null }, ledgers, marks, replies, false, Date.now())
+  restore = offset = jump.offset
+  listOffset = jump.listOffset
+  await $.ui.open({ id: PANE, title: '活动', focus: true, closeOnEscape: true })
 }
 
 function showError($: Api, error: unknown) {
@@ -193,7 +224,7 @@ function actions($: Api): ActivityViewActions {
     onMarkAllRead: () => change($, markAllRead(state, Date.now())),
     onClearRead: () => change($, clearReadEntries(state, Date.now())),
     onClearEntry: key => change($, clearEntry(state, key, Date.now())),
-    onOpenSession: id => run(openSession($, id)),
+    onOpenSession: id => openSession($, id).catch(error => showError($, error)),
   }
 }
 
@@ -248,6 +279,11 @@ async function setWaiting($: Api, id: string, state: SessionState) {
 }
 
 export const register: Register = on => {
+  on('session.attach', { surface: 'desktop' }, async ($, e, next) => {
+    const out = await next(e)
+    await resumeDetail($).catch(error => showError($, error))
+    return out
+  })
   on('session.start', async ($, e, next) => {
     const out = await next(e)
     await ready($)
