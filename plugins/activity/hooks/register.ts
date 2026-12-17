@@ -1,6 +1,6 @@
 import type { EngineInterface as Api, Register, SessionCompacted, SessionState } from 'claude-code'
 import type { ActivityState, ReplyReceipt } from '../types/index.d.ts'
-import { emptyState, mergeInbox, finishTurn, newSession, planNote, put, type Ledger, type TurnDisplay, type Wrap } from './activity.ts'
+import { emptyState, mergeInbox, finishTurn, newSession, planNote, put, sessionSource, type Ledger, type TurnDisplay, type Wrap } from './activity.ts'
 
 import { applyRecord, policy, recordTool, TOOL, versionOf, type Item } from './record.ts'
 import { allocate, sessionKey, acknowledge, deliver, readAll, retry, saveMarks, submit, updateSession } from './store.ts'
@@ -14,6 +14,7 @@ import { renderActivityPane, type ActivityUI, type ActivityViewActions } from '.
 const PANE = 'activity'
 let me = ''
 let startup: Promise<string> | undefined
+let awaitingDesktop = false
 let state = emptyState()
 let lastView = ''
 let offset = 0
@@ -38,12 +39,12 @@ if len(hits) != 1:
     print(json.dumps({"error": "%d matches" % len(hits)}))
     sys.exit(2)
 sid = hits[0]["sessionId"]
-print(json.dumps({"sessionId": sid, "title": hits[0].get("title") or "", "token": hashlib.sha256(sid.encode()).hexdigest()[:32]}, ensure_ascii=False))
+print(json.dumps({"title": hits[0].get("title") or "", "cwd": hits[0].get("cwd") or "", "token": hashlib.sha256(sid.encode()).hexdigest()[:32]}, ensure_ascii=False))
 `
 
 async function lookup($: Api, id: string) {
   const out = await $.process.run(['python3', '-I', '-c', RESOLVE_LOCAL_SESSION_PY, id], {timeoutMs: 2000})
-  if (out.exitCode === 0) return JSON.parse(out.stdout) as { title: string, token: string }
+  if (out.exitCode === 0) return JSON.parse(out.stdout) as { title: string, cwd: string, token: string }
 }
 
 async function openSession($: Api, id: string) {
@@ -60,9 +61,9 @@ function showError($: Api, error: unknown) {
 async function start($: Api) {
   me = await $.session.id()
   const info = await lookup($, me).catch(() => null)
-  const desktop = !!info || (await $.session.surfaces()).includes('desktop')
-  const titleLookup = info?.title || me.slice(0, 8)
-  await initSession($, me, titleLookup, desktop)
+  const surfaces = await $.session.surfaces()
+  awaitingDesktop = !info?.title && !surfaces.includes('terminal')
+  await initSession($, me, info?.cwd || await $.session.root(), info?.title || me.slice(0, 8), !!info || surfaces.includes('desktop'))
   await $.command.register({ name: 'activity', description: '打开跨会话活动收件箱' })
   lastBeat = Date.now()
   $.clock.every(3000, () => { void refresh($) })
@@ -77,11 +78,16 @@ function ready($: Api): Promise<string> {
 
 async function openPane($: Api) {
   await ready($)
+  const inbox = deriveInbox(state)
   // A completed row is only kept for the visit in which it was answered.
-  if (!state.detailOpen && deriveInbox(state).shownEntries.some(row => row.gone)) {
+  if (!state.detailOpen && inbox.shownEntries.some(row => row.gone)) {
     change($, applyPendingUpdates(state))
   }
   await $.ui.open({ id: PANE, title: '活动', focus: true, closeOnEscape: true })
+  // Older sessions may no longer be running to repair their own spare folder.
+  const spares = new Set(inbox.allEntries.filter(row => row.session.projectRoot.includes('/spares/spare-')).map(row => row.sessionId))
+  for (const id of spares) await bindDesktop($, id)
+  if (spares.size) await refresh($)
 }
 
 function change($: Api, next: ActivityState) {
@@ -200,21 +206,31 @@ let display: TurnDisplay | undefined
 let pendingQuestion = ''
 const polling = new Set(['mcp__codex__status', 'mcp__codex__tasks', 'TaskOutput', 'TaskList', 'TaskGet', 'ToolSearch'])
 
-async function initSession($: Api, id: string, title: string, desktop: boolean) {
+async function initSession($: Api, id: string, root: string, title: string, desktop: boolean) {
   const key = sessionKey(id)
   const existing = await $.store.get(key) as Ledger | undefined
   if (existing) {
     await updateSession($, id, data => {
       data.seen = Date.now()
       data.session.waiting = null
-      data.session.title = title
-      data.session.surface = desktop ? 'desktop' : 'cli'
+      Object.assign(data.session, sessionSource(root, title, desktop))
     })
   } else {
-    await $.store.set(key, newSession(id, await $.session.root(), title, desktop, await allocate($)))
+    await $.store.set(key, newSession(id, root, title, desktop, await allocate($)))
   }
   await $.tool.register({ ...recordTool, name: 'record' })
   $.ui.invalidate('tool.offer')
+}
+
+// Desktop starts spare processes before assigning the real folder and title.
+// Recheck once the session is in use. Never reinitialize its activity ledger.
+async function bindDesktop($: Api, id: string) {
+  const info = await lookup($, id).catch(() => null)
+  if (!info) return
+  await updateSession($, id, data => {
+    Object.assign(data.session, sessionSource(info.cwd || data.session.projectRoot, info.title || data.session.title, true))
+  })
+  if (id === me) awaitingDesktop = !info.title
 }
 
 async function setWaiting($: Api, id: string, state: SessionState) {
@@ -305,7 +321,8 @@ export const register: Register = on => {
       nextSource = undefined
       wrap = {}
       working = false
-      await ready($)
+      const id = await ready($)
+      if (awaitingDesktop) await bindDesktop($, id)
     }
     return next(e)
   })
@@ -331,6 +348,7 @@ export const register: Register = on => {
     const out = await next(e)
     if (!e.agentId && !e.isAborted) {
       const id = await ready($)
+      if (awaitingDesktop) await bindDesktop($, id)
       let number = 0
       await updateSession($, id, async data => {
         const blocked = finishTurn(data, e, wrap, working && !fromActivity, 0, Date.now(), display)

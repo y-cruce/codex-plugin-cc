@@ -231,6 +231,7 @@ async function paneHarness(stored = new Map(), openResult = { isPlaced: false, r
       await settle(writes);
     },
     band: async () => hooks.get("ui.render:AbovePrompt")(engine, { props: {} }, async () => {}),
+    shortcut: () => hooks.get("ui.render:tasksButton")(engine, { surface: "desktop", props: {} }),
     close: async (kind = "person") => hooks.get("ui.close:")(engine, { id: "codex_tasks", origin: { kind } }, async () => {}),
     end: async (reason = "resume") => hooks.get("session.end:")(engine, { reason }, async () => {}),
     prompt: async (event, next) => hooks.get("prompt.submit:")(engine, event, next),
@@ -374,6 +375,20 @@ test("task selectors complete record IDs while messages complete only running jo
   pane.touch();
   await pane.tick();
   assert.deepEqual((await pane.autocomplete("/codex:message Alp")).suggestions, []);
+});
+
+test("Desktop shortcut counts running and waiting subtasks once each", async () => {
+  const pane = await paneHarness();
+  assert.equal(pane.shortcut().label, "子任务 · 1 进行中");
+  for (const [id, status] of [["b", "waiting-for-answer"], ["c", "queued"], ["d", "completed"]]) {
+    const viewPath = pane.viewPath.replace("record-a", "record-" + id);
+    const row = { ...pane.listing[0], id: "record-" + id, recordId: "record-" + id, jobId: "job-" + id, viewPath, status };
+    pane.files.set(viewPath, { ...pane.live, ...row });
+    pane.listing.push(row);
+  }
+  pane.touch();
+  await pane.tick();
+  assert.equal(pane.shortcut().label, "子任务 · 2 进行中");
 });
 
 test("an unplaced tasks command keeps its open control available", async () => {

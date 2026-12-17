@@ -105,7 +105,7 @@ test("Desktop shortcut opens the Codex pane even when empty, without running a c
     open: async (pane) => { opened.push(pane); return { isPlaced: true }; },
   } };
   const button = draw($, { surface: "desktop", props: {} });
-  assert.equal(button.props.label, "Codex 任务");
+  assert.equal(button.props.label, "子任务");
   await button.props.onPress();
   assert.equal(opened.length, 1);
   assert.equal(opened[0].id, "codex_tasks");

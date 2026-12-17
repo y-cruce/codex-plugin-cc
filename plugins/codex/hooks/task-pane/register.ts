@@ -1728,6 +1728,10 @@ function bootstrap($: EngineInterface, state: State, push: boolean): Promise<str
   return state.booting
 }
 
+function runningCount(threads: PaneView[]) {
+  return threads.filter(view => view.status === 'running' || view.status === 'waiting-for-answer').length
+}
+
 // Every thread visible to this session, newest round first, dropping what ended
 // long ago.
 function visibleThreads(state: State): PaneView[] {
@@ -1994,18 +1998,20 @@ export function registerTaskPane(on: On, followed: Set<string> = new Set<string>
   })
   // A sibling mod can embed this button. Codex owns the pane and handles the
   // press directly, including during a turn, without posting a slash command.
-  on('ui.render', { plugin: 'codex', component: 'tasksButton', surface: 'desktop' }, ($, e) =>
-    $.ui.resolve(e).Button({
-      key: 'codex_tasks_open', label: 'Codex 任务', variant: 'secondary',
+  on('ui.render', { plugin: 'codex', component: 'tasksButton', surface: 'desktop' }, ($, e) => {
+    const running = runningCount(visibleThreads(state))
+    return $.ui.resolve(e).Button({
+      key: 'codex_tasks_open', label: running ? `子任务 · ${running} 进行中` : '子任务', variant: 'secondary',
       onPress: () => openTasksFromButton($, state),
-    }))
+    })
+  })
   on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
     // Same list as the pane's own body: a session with nothing to show had the
     // button sitting under its prompt for as long as it ran.
     const threads = visibleThreads(state)
     if (e.props.hasSurvey || state.shown || !threads.length) return next(e)
     const { Box, Button } = $.ui.resolve(e)
-    const running = threads.filter(view => ['running', 'waiting-for-answer'].includes(view.status)).length
+    const running = runningCount(threads)
     const queued = threads.reduce((count, view) => count + (view.queuedCount || Number(view.status === 'queued')), 0)
     const activity = [running ? `${running} running` : '', queued ? `${queued} queued` : ''].filter(Boolean).join(' · ')
     return Box({ children: [Button({

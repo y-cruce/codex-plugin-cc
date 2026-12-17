@@ -61,6 +61,53 @@ function host() {
   }
 }
 
+test('Desktop 预热后绑定正式目录、名称和来源，重载修正已存记录且不改轮次', async () => {
+  const $ = host()
+  const start = async name => {
+    const { register } = await import('../plugins/activity/hooks/register.ts?' + name)
+    const hooks = new Map()
+    register((event, match, fn) => hooks.set(event, fn ?? match))
+    const fire = (event, e = {}) => hooks.get(event)($, e, async value => value)
+    await fire('session.start')
+    return fire
+  }
+  $.session.root = async () => '/home/u/.claude/spares/spare-123'
+  $.session.surfaces = async () => []
+  const fire = await start('spare')
+  const session = () => $.state.get('s:A').session
+  assert.equal(session().surface, 'cli')
+  $.session.surfaces = async () => ['desktop']
+  const info = { title: '问题修复', cwd: '/workspace/order-space', token: 'demo' }
+  $.process.run = async () => ({exitCode: 0, stdout: JSON.stringify(info)})
+  const expected = ['order-space', info.cwd, info.title, 'desktop']
+  const identity = () => [session().projectName, session().projectRoot, session().title, session().surface]
+  const e = { text: '核对进度', turnId: 't1' }
+  await fire('session.append', {door: 'prompt', origin: {kind: 'composer'}, message: {type: 'user'}})
+  await fire('turn.start', e)
+  assert.equal(session().turnsTotal, 0)
+  await fire('turn.complete', {...e, reason: 'answer', answer: '核对完成'})
+  assert.deepEqual(identity(), expected)
+  const original = structuredClone(session().turns)
+  Object.assign(session(), {projectName: 'spare-123', projectRoot: await $.session.root(), title: 'A', surface: 'cli'})
+  await start('resume')
+  assert.deepEqual(identity(), expected)
+  assert.deepEqual(session().turns, original)
+
+  // An inactive spare can only be repaired by another session opening Activity.
+  const old = newSession('B', await $.session.root(), 'B', false, 2)
+  finishTurn(old, {turnId: 'old', reason: 'answer', answer: '已核对'}, {}, false, 0, Date.now(), {prompt: '检查结果'})
+  await $.store.set('s:B', old)
+  $.ui.open = async () => ({isPlaced: true})
+  $.process.run = async argv => ({exitCode: 0, stdout: JSON.stringify(
+    argv.at(-1) === 'B' ? {...info, title:'另一个会话', cwd:'/workspace/other'} : info)})
+  const viewer = await start('viewer')
+  await viewer('command.run', {command: 'activity'})
+  const repaired = $.state.get('s:B').session
+  assert.deepEqual([repaired.projectName, repaired.title, repaired.surface], ['other', '另一个会话', 'desktop'])
+  assert.deepEqual(repaired.turns, old.session.turns)
+  assert.deepEqual(identity(), expected)
+})
+
 test('另一个问题的回复、无关回合与等待结束不撤待答；拒收可重试，过期和已结算版本不再投递', async () => {
   const $ = host()
   const d = newSession('A','/demo','样例',true,1)

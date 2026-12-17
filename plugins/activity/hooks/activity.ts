@@ -17,10 +17,14 @@ export type Ledger = {
   seen: number
 }
 
+export function sessionSource(root: string, title: string, desktop: boolean) {
+  return { projectRoot: root, projectName: root.split('/').filter(Boolean).at(-1) ?? root,
+    title, surface: desktop ? 'desktop' as const : 'cli' as const }
+}
+
 export function newSession(sessionId: string, root: string, title: string, desktop: boolean, number: number): Ledger {
   const session: SessionRecord = {
-    sessionId, projectRoot: root, projectName: root.split('/').filter(Boolean).at(-1) ?? root,
-    title, surface: desktop ? 'desktop' : 'cli', online: true, turnRowNumber: number,
+    sessionId, ...sessionSource(root, title, desktop), online: true, turnRowNumber: number,
     turnsTotal: 0, turnsUnread: 0, turns: [], waiting: null,
   }
   return { session, items: [], failures: [], times: [], work: 0, seen: Date.now() }
