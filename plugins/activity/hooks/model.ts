@@ -106,13 +106,6 @@ export function isEntryClearable(entry: ActivityEntry): boolean {
 }
 
 /**
- * Orca parity: `activity-inbox-entry-state.ts:18-20`.
- */
-export function needsInboxAttention(entry: ActivityEntry): boolean {
-  return entry.todo || !entry.read
-}
-
-/**
  * Orca parity: `activity-inbox-order.ts:7-9`.
  */
 export function sortsAsUnread(entry: ActivityEntry): boolean {
@@ -394,8 +387,6 @@ function matchesTabBase(entry: ActivityEntry, tab: FilterTab): boolean {
       return entry.todo
     case 'review':
       return entry.kind === 'review' && Boolean(entry.review && isReviewPending(entry.review))
-    case 'unread':
-      return needsInboxAttention(entry)
   }
 }
 
@@ -428,7 +419,7 @@ export function deriveInbox(state: ActivityState): DerivedInbox {
   const withOpened = withOpenedEntry(state, visibleActive)
   const { ordered, ranks: nextRanks } = orderEntries(state.committedRanks, withOpened)
 
-  const counts: FilterCounts = { all: 0, todo: 0, review: 0, unread: 0 }
+  const counts: FilterCounts = { all: 0, todo: 0, review: 0 }
   let failedCount = 0
   let hasUnreadNews = false
   let hasClearableRead = false
@@ -437,7 +428,6 @@ export function deriveInbox(state: ActivityState): DerivedInbox {
     counts.all += 1
     if (matchesTabBase(entry, 'todo')) counts.todo += 1
     if (matchesTabBase(entry, 'review')) counts.review += 1
-    if (matchesTabBase(entry, 'unread')) counts.unread += 1
     if (entry.kind === 'turn_failed') failedCount += 1
     if (isEntryNews(entry) && !entry.read) hasUnreadNews = true
     if (isEntryClearable(entry) && entry.read) hasClearableRead = true
@@ -465,10 +455,8 @@ export function deriveInbox(state: ActivityState): DerivedInbox {
       }
     }
   } else {
-    const keptSet = new Set(state.keptWhileUnread)
     shownEntries = ordered.filter(entry => {
       if (state.openedKey === entry.key) return true
-      if (state.filter === 'unread' && keptSet.has(entry.key) && !entry.gone) return true
       return matchesTabBase(entry, state.filter)
     })
   }
@@ -526,7 +514,6 @@ export function applyPendingUpdates(state: ActivityState): ActivityState {
     openedKey: null,
     openedSnapshot: null,
     detailOpen: false,
-    keptWhileUnread: [],
     committedRanks: {},
   }
   return syncRanks(unfrozen)
@@ -561,7 +548,6 @@ export function switchFilter(state: ActivityState, filter: FilterTab): ActivityS
     filter,
     frozen: null,
     composer: null,
-    keptWhileUnread: [],
     committedRanks: {},
     openedKey: null,
     openedSnapshot: null,
@@ -589,9 +575,6 @@ export function toggleOpenRow(
 
   const nextMarks = { ...state.marks }
   let nextSessions = state.sessions
-  const keptWhileUnread = state.filter === 'unread' && !state.keptWhileUnread.includes(entryKey)
-    ? [...state.keptWhileUnread, entryKey]
-    : state.keptWhileUnread
 
   if (isEntryNews(target) && !target.read) {
     nextMarks[entryKey] = { ...nextMarks[entryKey], readAt: now }
@@ -612,7 +595,6 @@ export function toggleOpenRow(
     openedKey: entryKey,
     openedSnapshot: makeSnapshot(target),
     composer: null,
-    keptWhileUnread,
     marks: nextMarks,
     sessions: nextSessions,
   })
@@ -721,15 +703,9 @@ export function markEntryRead(
       }
     }
   }
-  // Keep row in place under "未读" so marking read on hover never yanks rows out from under the pointer.
-  const keptWhileUnread =
-    state.filter === 'unread' && !state.keptWhileUnread.includes(entryKey)
-      ? [...state.keptWhileUnread, entryKey]
-      : state.keptWhileUnread
   return syncRanks({
     ...state,
     committedRanks: derived.nextRanks,
-    keptWhileUnread,
     marks: nextMarks,
     sessions: nextSessions,
   })
@@ -764,13 +740,11 @@ export function markAllRead(state: ActivityState, now: number): ActivityState {
   const derived = deriveInbox(state)
   const nextMarks = { ...state.marks }
   let nextSessions = state.sessions
-  const newlyReadKeys: string[] = []
   let changed = false
 
   for (const entry of derived.allEntries) {
     if (!isEntryNews(entry) || entry.read) continue
     nextMarks[entry.key] = { ...nextMarks[entry.key], readAt: now }
-    newlyReadKeys.push(entry.key)
     changed = true
     if (entry.kind === 'turn') {
       const session = nextSessions[entry.sessionId]
@@ -783,14 +757,9 @@ export function markAllRead(state: ActivityState, now: number): ActivityState {
     }
   }
   if (!changed) return state
-  const keptWhileUnread =
-    state.filter === 'unread'
-      ? [...new Set([...state.keptWhileUnread, ...newlyReadKeys])]
-      : state.keptWhileUnread
   return syncRanks({
     ...state,
     committedRanks: derived.nextRanks,
-    keptWhileUnread,
     marks: nextMarks,
     sessions: nextSessions,
   })

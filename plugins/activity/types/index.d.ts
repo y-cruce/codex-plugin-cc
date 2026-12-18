@@ -1,6 +1,6 @@
 export type SurfaceKind = 'desktop' | 'cli'
 
-export type FilterTab = 'all' | 'todo' | 'review' | 'unread'
+export type FilterTab = 'all' | 'todo' | 'review'
 
 export type DeliveryStatus = 'sending' | 'delivered' | 'pending_retry'
 
@@ -187,8 +187,6 @@ export type ActivityState = {
   detailOpen: boolean
   /** Snapshot of the last opened row so it stays in place even after leaving the active pool/filter (activity-inbox-opened.ts). */
   openedSnapshot: OpenedSnapshot | null
-  /** Keys opened while viewing `unread`, kept visible until switching filter (ActivityInbox.tsx keptWhileUnreadsOnly). */
-  keptWhileUnread: string[]
   /** Committed sort ranks for the current view to prevent jump-on-read (activity-inbox-order.ts). */
   committedRanks: Record<string, CommittedRank>
   /** Non-null while reading (scrolled down or row expanded) and background changes arrived. */

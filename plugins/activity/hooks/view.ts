@@ -1342,13 +1342,11 @@ export function renderActivityPane(
         { id: 'all', label: `全部${derived.counts.all}` },
         { id: 'todo', label: `待办${derived.counts.todo}` },
         { id: 'review', label: `过目${derived.counts.review}` },
-        { id: 'unread', label: `未读${derived.counts.unread}` },
       ]
     : [
         { id: 'all', label: `全部 (${derived.counts.all})` },
         { id: 'todo', label: `待处理 (${derived.counts.todo})` },
         { id: 'review', label: `待过目 (${derived.counts.review})` },
-        { id: 'unread', label: `未读 (${derived.counts.unread})` },
       ]
 
   const filterBar = isCompletelyEmpty

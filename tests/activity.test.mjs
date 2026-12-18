@@ -294,6 +294,7 @@ test('用户发言留一轮，插件唤起的新答复覆盖原结果，同一�
   await fire('session.start')
   const ledger = () => $.state.get('s:A')
   const read = (state = emptyState()) => mergeInbox(state, [ledger()], state.marks, [], false, Date.now())
+  const unread = state => deriveInbox(state).allEntries.filter(entry => !entry.read).length
   const person = { kind: 'composer' }
   const codex = { kind: 'plugin', name: 'codex' }
   async function run(origin, text, answer, tool, reason = 'answer') {
@@ -311,14 +312,14 @@ test('用户发言留一轮，插件唤起的新答复覆盖原结果，同一�
   let seen = closeDetail(openDetail(read(), 'turn:A', first))
   const cleared = clearReadEntries(seen, first)
   await run(codex, '普通通知', '')
-  assert.equal(deriveInbox(read(seen)).counts.unread, 0)
+  assert.equal(unread(read(seen)), 0)
   assert.equal(deriveInbox(read(cleared)).counts.all, 0)
   await run(codex, 'job=a · director.notified: 正在检查', '正在核对数据', 'Read')
   assert.equal(ledger().work, 2)
   assert.deepEqual(ledger().times, [Date.now()])
   const progress = read(seen)
-  assert.equal(deriveInbox(progress).counts.unread, 1)
-  assert.equal(deriveInbox(read(cleared)).counts.unread, 1)
+  assert.equal(unread(progress), 1)
+  assert.equal(unread(read(cleared)), 1)
   assert.equal(progress.sessions.A.turns[0].title, '如何核对日报？')
   assert.equal(progress.sessions.A.turns[0].summary, '正在核对数据')
   await run({kind:'channel', server:'plugin:codex:director'}, '收到结果', '两列日期一致',
@@ -329,7 +330,7 @@ test('用户发言留一轮，插件唤起的新答复覆盖原结果，同一�
   assert.equal(updated.sessions.A.turns[0].turnId, 't2')
   assert.equal(updated.sessions.A.turns[0].summary, '两列日期一致')
   seen = closeDetail(openDetail(updated, 'turn:A', Date.now()))
-  assert.equal(deriveInbox(seen).counts.unread, 0)
+  assert.equal(unread(seen), 0)
   await run({kind:'plugin',name:'other'}, '无特殊标记', '又检查了第二行')
   assert.equal(read(seen).sessions.A.turnsUnread, 1)
   assert.equal(ledger().session.turns[0].summary, '又检查了第二行')

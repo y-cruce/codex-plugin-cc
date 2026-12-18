@@ -33,7 +33,7 @@ export function newSession(sessionId: string, root: string, title: string, deskt
 export function emptyState(): ActivityState {
   return {
     sessions: {}, asks: [], reviews: [], failedTurns: [], drafts: {}, multiChecks: {}, marks: {},
-    filter: 'all', openedKey: null, detailOpen: false, openedSnapshot: null, keptWhileUnread: [],
+    filter: 'all', openedKey: null, detailOpen: false, openedSnapshot: null,
     committedRanks: {}, frozen: null, composer: null, composerRev: 0,
   }
 }

@@ -50,7 +50,7 @@ async function lookup($: Api, id: string) {
 // Each Desktop conversation has its own plugin instance and selected pane.
 type Jump = {
   at: number, offset: number, listOffset: number
-  view: Pick<ActivityState, 'filter' | 'openedKey' | 'openedSnapshot' | 'keptWhileUnread' | 'committedRanks' | 'frozen'>
+  view: Pick<ActivityState, 'filter' | 'openedKey' | 'openedSnapshot' | 'committedRanks' | 'frozen'>
 }
 
 async function openSession($: Api, id: string) {
@@ -58,8 +58,8 @@ async function openSession($: Api, id: string) {
   const target = await lookup($, id)
   if (!target?.token) throw new Error('本机没有对应的 Desktop 会话')
   const key = 'jump:' + id
-  const { filter, openedKey, openedSnapshot, keptWhileUnread, committedRanks, frozen } = state
-  const view = { filter, openedKey, openedSnapshot, keptWhileUnread, committedRanks, frozen }
+  const { filter, openedKey, openedSnapshot, committedRanks, frozen } = state
+  const view = { filter, openedKey, openedSnapshot, committedRanks, frozen }
   await $.store.set(key, { at: Date.now(), offset, listOffset, view } satisfies Jump)
   try {
     const clicked = await $.process.run(['/usr/local/bin/dbus-notify-bridge.py','--click',target.token], {timeoutMs: 10000})
