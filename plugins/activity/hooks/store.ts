@@ -72,7 +72,8 @@ export function takeReplyNote(text: string) {
   }
 }
 
-// Never convert a relay into a personal authorization. Only an actual local press supplies consent.
+// Only the user operates the pane, so a reply pressed in any session is the user's answer.
+// consent/asUser need the press in this process; a reply pressed in another session's pane arrives as plain text.
 export async function deliver($: Api, r: Reply, localPress = false) {
   const key = replyKey(r)
   if (delivering.has(key)) return
@@ -93,7 +94,7 @@ export async function deliver($: Api, r: Reply, localPress = false) {
       await $.store.delete(key)
       return
     }
-    const note = replyContext(item, r)
+    const note = replyContext(item)
     if (localPress) notes.set(r, note)
     const submitted = $.prompt.submit(localPress
       ? { text: r.answer, consent: '用户在活动中提交回复', asUser: true }
