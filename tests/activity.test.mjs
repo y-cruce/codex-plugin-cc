@@ -143,6 +143,7 @@ test('打开会话在目标 Desktop 延续原详情和列表位置，同会话�
   await a.press('act_row_review:d')
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.ok($.state.get('s:B').items.find(i => i.itemId === 'd').reviewedAt, '打开决定即算过目')
+  assert.match(JSON.stringify(await a.fire('Pane', {props:{}})), /保留两周/, '过目后仍显示决定内容')
   await a.fire('ui.scroll', {origin:{kind:'person'},offset:4})
   await a.press('act_open_session_review:d')
   const marks = structuredClone($.state.get('marks'))

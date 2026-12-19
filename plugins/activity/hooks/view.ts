@@ -698,10 +698,11 @@ function entryDetailNodes(
   now: number,
   actions: ActivityViewActions,
 ): ViewNode[] {
+  // A decision is reviewed as soon as it opens, so its body stays readable after that.
+  if (entry.kind === 'review' && entry.review) return reviewDetail(ui, entry.review)
   if (entry.gone) return []
   if (entry.kind === 'ask' && entry.ask) return askDetail(ui, state, entry, entry.ask, actions)
   if (entry.kind === 'waiting' && entry.waiting) return waitingDetail(ui, entry.waiting)
-  if (entry.kind === 'review' && entry.review) return reviewDetail(ui, entry.review)
   if (entry.kind === 'turn' && entry.turns) return turnDetail(ui, entry, entry.turns, now)
   if (entry.kind === 'turn_failed' && entry.failedTurn) return failedTurnDetail(ui, entry.failedTurn)
   return []
