@@ -134,7 +134,7 @@ export async function submit($: Api, me: string, item: Item, version: string, an
 }
 
 export async function retry($: Api, me: string, item: Item) {
-  const receipt = item.kind === 'ask' ? item.reply : item.overrideReply
+  const receipt = item.kind === 'ask' ? item.reply : undefined
   if (!receipt) return
   const key = replyKey({ ...receipt, to: item.sessionId, itemId: item.itemId, from: me })
   const owner = await $.store.get(sessionKey(item.sessionId)) as Ledger

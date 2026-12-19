@@ -207,7 +207,6 @@ function buildActiveEntries(state: ActivityState): ActivityEntry[] {
     const session = state.sessions[item.sessionId]
     if (!session) continue
     const key = `review:${item.itemId}`
-    const overrideSending = item.overrideReply?.deliveryStatus === 'sending'
     entries.push({
       key,
       number: item.number,
@@ -216,13 +215,10 @@ function buildActiveEntries(state: ActivityState): ActivityEntry[] {
       session,
       at: item.at,
       title: item.title,
-      preview: overrideSending
-        ? `发送中「${item.overrideReply!.answer}」…`
-        : `${item.decision} 影响：${item.impact}`,
+      preview: `${item.decision} 影响：${item.impact}`,
       todo: false,
       read: isMarkRead(state, key, item.at),
       review: item,
-      deliveryStatus: item.overrideReply?.deliveryStatus,
     })
   }
 
@@ -284,9 +280,7 @@ function buildGonePlaceholder(
   if (snap.kind === 'review') {
     const itemId = key.slice('review:'.length)
     const review = state.reviews.find(candidate => candidate.itemId === itemId)
-    const receipt = review?.overrideReply
-      ? `已改派「${review.overrideReply.answer}」`
-      : '已过目'
+    const receipt = '已过目'
     return {
       key,
       number: snap.number,
@@ -302,7 +296,6 @@ function buildGonePlaceholder(
       gone: true,
       goneReason: receipt,
       review,
-      deliveryStatus: review?.overrideReply?.deliveryStatus,
     }
   }
 

@@ -6,7 +6,7 @@ import { applyRecord, policy, recordTool, TOOL, versionOf, type Item } from './r
 import { allocate, sessionKey, acknowledge, deliver, readAll, retry, saveMarks, submit, takeReplyNote, updateSession } from './store.ts'
 import {
   applyPendingUpdates, buildMultiAnswerText, clearEntry, clearReadEntries, closeComposer, closeDetail,
-  commitComposer, deriveInbox, markAllRead, markEntryRead, markEntryUnread, openComposer, openDetail,
+  commitComposer, deriveInbox, isReviewPending, markAllRead, markEntryRead, markEntryUnread, openComposer, openDetail,
   setDraft, stepDetail, switchFilter, toggleMultiChoice,
 } from './model.ts'
 import { renderActivityPane, type ActivityUI, type ActivityViewActions } from './view.ts'
@@ -160,7 +160,7 @@ async function refresh($: Api) {
     state = next
     const inbox = deriveInbox(state)
     const opened = inbox.shownEntries.find(i => i.key === state.openedKey)
-    if (state.detailOpen && opened?.gone && !deriveInbox(prior).shownEntries.find(i => i.key === state.openedKey)?.gone) {
+    if (state.detailOpen && opened?.gone && opened.kind !== 'review' && !deriveInbox(prior).shownEntries.find(i => i.key === state.openedKey)?.gone) {
       back($)
     } else {
       if (inbox.pendingCount && !deriveInbox(prior).pendingCount) $.ui.toast('收到新活动，当前阅读位置已保留')
@@ -190,12 +190,18 @@ function actions($: Api): ActivityViewActions {
   const now = Date.now()
   const run = (job: Promise<unknown>) => job.catch(error => showError($, error)).then(() => refresh($))
   const top = (s: ActivityState) => { restore = 0; offset = 0; change($, s) }
+  // Opening a decision is reviewing it.
+  const open = (s: ActivityState) => {
+    top(s)
+    const review = s.reviews.find(r => 'review:' + r.itemId === s.openedKey)
+    if (review && isReviewPending(review)) void run(acknowledge($, review))
+  }
   return {
     onSelectFilter: filter => top(switchFilter(state, filter)),
     onApplyPending: () => top(applyPendingUpdates(state)),
-    onOpenEntry: key => { listOffset = offset; top(openDetail(state, key, Date.now())) },
+    onOpenEntry: key => { listOffset = offset; open(openDetail(state, key, Date.now())) },
     onBackToList: () => back($),
-    onStepDetail: delta => top(stepDetail(state, delta, Date.now())),
+    onStepDetail: delta => open(stepDetail(state, delta, Date.now())),
     onOpenComposer: (key, draftKey, text, askId) => change($, openComposer(state, key, draftKey, text, askId)),
     onSubmitComposer: (key, text) => {
       const draft = state.composer
@@ -220,11 +226,6 @@ function actions($: Api): ActivityViewActions {
       change($, { ...state, asks })
     },
     onRetry: id => run(retry($, me, find(id)!)),
-    onAckReview: id => run(acknowledge($, find(id)!)),
-    onSubmitReviewOverride: id => {
-      const item = find(id)!
-      return run(send($, item, versionOf(item), state.drafts['review:' + id]?.text ?? '', 'override'))
-    },
     onMarkRead: key => change($, markEntryRead(state, key, Date.now())),
     onMarkUnread: key => change($, markEntryUnread(state, key)),
     onMarkAllRead: () => change($, markAllRead(state, Date.now())),

@@ -129,25 +129,18 @@ export function planNote(data: Ledger, full = false) {
 
 export type Reply = ReplyReceipt & { from: string, to: string, itemId: string }
 export function currentItem(data: Ledger, r: Reply) {
-  return data.items.find(i => data.session.sessionId === r.to && i.itemId === r.itemId && versionOf(i) === r.askId && isOpen(i))
+  return data.items.find((i): i is AskItem => i.kind === 'ask' && data.session.sessionId === r.to && i.itemId === r.itemId && versionOf(i) === r.askId && isOpen(i))
 }
 
 export function settle(data: Ledger, r: Reply, now: number) {
   const item = currentItem(data, r)
   if (!item) return false
-  const receipt: ReplyReceipt = { ...r, deliveryStatus: 'delivered', deliveredAt: now }
-  if (item.kind === 'ask') item.reply = receipt
-  else {
-    item.overrideReply = receipt
-    item.reviewedAt = now
-  }
+  item.reply = { ...r, deliveryStatus: 'delivered', deliveredAt: now }
   return true
 }
 
-export function replyContext(item: Item) {
-  return item.kind === 'ask'
-    ? `回复 #${item.number}「${item.question}」。该问题已结案，无需再问或调用 resolve。`
-    : `修改决定 #${item.number}「${item.title}」。无需重复登记。`
+export function replyContext(item: AskItem) {
+  return `回复 #${item.number}「${item.question}」。该问题已结案，无需再问或调用 resolve。`
 }
 
 export function mergeInbox(state: ActivityState, ledgers: Ledger[], marks: Record<string, EntryMark>, replies: Reply[], reading: boolean, now: number): ActivityState {
@@ -162,13 +155,13 @@ export function mergeInbox(state: ActivityState, ledgers: Ledger[], marks: Recor
       turns: s.turns.filter(t => t.at >= now - WEEK), turnsTotal: times.length, turnsUnread: times.filter(t => t > readAt).length }
     failedTurns.push(...d.failures.filter(t => t.at >= now - WEEK))
     for (const item of d.items) {
+      if (item.kind === 'review') {
+        reviews.push(item)
+        continue
+      }
       let pending = replies.find(r => r.itemId === item.itemId && r.to === s.sessionId && r.askId === versionOf(item))
       if (pending && !online) pending = { ...pending, deliveryStatus: 'pending_retry' }
-      if (item.kind === 'review') {
-        reviews.push({ ...item, overrideReply: item.overrideReply ?? pending })
-      } else {
-        asks.push({ ...item, reply: item.reply ?? pending })
-      }
+      asks.push({ ...item, reply: item.reply ?? pending })
     }
   }
   const merged = { ...state, sessions, asks, reviews, failedTurns, marks }

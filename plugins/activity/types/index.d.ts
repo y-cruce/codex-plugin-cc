@@ -7,7 +7,7 @@ export type DeliveryStatus = 'sending' | 'delivered' | 'pending_retry'
 export type ReplyReceipt = {
   askId: string
   answer: string
-  via: 'option' | 'multi' | 'draft' | 'override'
+  via: 'option' | 'multi' | 'draft'
   answeredAt: number
   deliveryStatus: DeliveryStatus
   deliveredAt?: number
@@ -64,9 +64,8 @@ export type ReviewItem = {
   reason: string
   impact: string
   at: number
-  /** Only set by clicking "已过目" or sending "改成…"; NEVER set by "全部标为已读". */
+  /** Set when the user opens the decision's detail; NEVER set by "全部标为已读". */
   reviewedAt?: number
-  overrideReply?: ReplyReceipt
 }
 
 export type FailedTurnItem = {

@@ -43,8 +43,6 @@ export type ActivityViewActions = {
   onClearDraft: (draftKey: string) => void
   onRefreshStaleAsk: (itemId: string) => void
   onRetry: (itemId: string) => void
-  onAckReview: (itemId: string) => void
-  onSubmitReviewOverride: (itemId: string) => void
   onMarkRead: (entryKey: string) => void
   onMarkUnread: (entryKey: string) => void
   onClearEntry: (entryKey: string) => void
@@ -570,76 +568,13 @@ function waitingDetail(ui: ActivityUI, waiting: SessionWaiting) {
   ]
 }
 
-function reviewDetail(
-  ui: ActivityUI,
-  state: ActivityState,
-  entry: ActivityEntry,
-  review: ReviewItem,
-  actions: ActivityViewActions,
-) {
-  const { Box, Text, Button } = ui
-  const draftKey = `review:${review.itemId}`
-  const draft = state.drafts[draftKey]
-  const activeComposer =
-    state.composer && state.composer.entryKey === entry.key && state.openedKey === entry.key
-      ? state.composer
-      : null
-
-  if (review.overrideReply) {
-    return review.overrideReply.deliveryStatus === 'pending_retry'
-      ? [Button({key: 'retry_' + review.itemId, label: '重试', onPress: () => actions.onRetry(review.itemId)})] : []
-  }
-
-  const children: ReturnType<ActivityUI['Box'] | ActivityUI['Text'] | ActivityUI['Button']>[] = [
+function reviewDetail(ui: ActivityUI, review: ReviewItem) {
+  const { Text } = ui
+  return [
     Text({ size: 'footnote', wrap: 'wrap', children: review.decision }),
     Text({ size: 'footnote', dimColor: true, wrap: 'wrap', children: `理由：${review.reason}` }),
     Text({ size: 'footnote', dimColor: true, wrap: 'wrap', children: `影响：${review.impact}` }),
   ]
-
-  if (activeComposer) {
-    children.push(
-      inlineComposerBlock(ui, activeComposer, '输入想改成的方案，按回车生成草稿…', actions),
-    )
-  } else if (draft) {
-    children.push(
-      draftBlock(
-        ui,
-        draftKey,
-        draft.text,
-        '发送',
-        () => actions.onSubmitReviewOverride(review.itemId),
-        () => actions.onOpenComposer(entry.key, draftKey, draft.text, review.revision),
-        () => actions.onClearDraft(draftKey),
-      ),
-    )
-  }
-
-  children.push(
-    Box({
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 'xs',
-      children: [
-        Button({
-          key: `act_rev_ack_${review.itemId}`,
-          label: '已过目',
-          variant: 'primary',
-          onPress: () => actions.onAckReview(review.itemId),
-        }),
-        ...(!draft && !activeComposer
-          ? [
-              Button({
-                key: `act_rev_edit_${review.itemId}`,
-                label: '改成…',
-                onPress: () => actions.onOpenComposer(entry.key, draftKey, '', review.revision),
-              }),
-            ]
-          : []),
-      ],
-    }),
-  )
-
-  return children
 }
 
 function turnDetail(
@@ -766,7 +701,7 @@ function entryDetailNodes(
   if (entry.gone) return []
   if (entry.kind === 'ask' && entry.ask) return askDetail(ui, state, entry, entry.ask, actions)
   if (entry.kind === 'waiting' && entry.waiting) return waitingDetail(ui, entry.waiting)
-  if (entry.kind === 'review' && entry.review) return reviewDetail(ui, state, entry, entry.review, actions)
+  if (entry.kind === 'review' && entry.review) return reviewDetail(ui, entry.review)
   if (entry.kind === 'turn' && entry.turns) return turnDetail(ui, entry, entry.turns, now)
   if (entry.kind === 'turn_failed' && entry.failedTurn) return failedTurnDetail(ui, entry.failedTurn)
   return []
