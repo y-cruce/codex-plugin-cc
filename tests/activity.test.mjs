@@ -55,7 +55,7 @@ function host() {
       async delete(k) { state.delete(k); version.delete(k) },
       async keys() {return [...state.keys()]}
     },
-    session:{id:async()=>'A',root:async()=>'/demo',surfaces:async()=>['desktop']},
+    session:{id:async()=>'A',root:async()=>'/demo',surfaces:async()=>['desktop'],info:async()=>({})},
     process:{run:async()=>({exitCode:2})}, command:{register:async()=>{}}, clock:{every(){}},
     tool:{register:async()=>{}}, ui:{invalidate(){},toast(){},log(){}},
     prompt:{submit:async prompt => { submitted.push(prompt); return {text:prompt.text} }},
@@ -265,6 +265,21 @@ test('另一个问题的回复、无关回合与等待结束不撤待答；拒�
   assert.equal($.submitted.at(-1).asUser,true)
   assert.equal($.submitted.at(-1).text,'稍后')
   assert.equal(isOpen(get().items[0]),false)
+})
+
+test('本会话正忙时面板回复插进当前轮，不等回合结束', async () => {
+  const $ = host()
+  $.session.info = async () => ({ state: { status: 'busy' } })
+  const d = newSession('A','/demo','样例',true,1)
+  put(d,record([],ask))
+  await $.store.set('s:A',d)
+  await submit($,'A',d.items[0],'v1','保留','option')
+  await new Promise(setImmediate)
+  const [reply] = $.submitted
+  assert.equal(reply.wait,false)
+  assert.equal(reply.consent,undefined)
+  assert.equal(reply.asUser,undefined)
+  assert.match(reply.text,/^保留\n回复 #1/)
 })
 
 test('Desktop 消息右键静默打开活动，输入框上方保留其他插件的内容', async () => {

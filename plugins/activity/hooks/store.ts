@@ -74,6 +74,7 @@ export function takeReplyNote(text: string) {
 
 // Only the user operates the pane, so a reply pressed in any session is the user's answer.
 // consent/asUser need the press in this process; a reply pressed in another session's pane arrives as plain text.
+// consent cannot ride wait: false, so a press while this session is busy steers into the running turn instead.
 export async function deliver($: Api, r: Reply, localPress = false) {
   const key = replyKey(r)
   if (delivering.has(key)) return
@@ -95,8 +96,9 @@ export async function deliver($: Api, r: Reply, localPress = false) {
       return
     }
     const note = replyContext(item)
-    if (localPress) notes.set(r, note)
-    const submitted = $.prompt.submit(localPress
+    const consented = localPress && ((await $.session.info()).state?.status ?? 'idle') === 'idle'
+    if (consented) notes.set(r, note)
+    const submitted = $.prompt.submit(consented
       ? { text: r.answer, consent: '用户在活动中提交回复', asUser: true }
       : { text: r.answer + '\n' + note, wait: false })
     // Start the authenticated submit under the press. Its promise can wait for an entire
