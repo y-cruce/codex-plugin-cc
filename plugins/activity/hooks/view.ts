@@ -571,6 +571,7 @@ function waitingDetail(ui: ActivityUI, waiting: SessionWaiting) {
 function reviewDetail(ui: ActivityUI, review: ReviewItem) {
   const { Text } = ui
   return [
+    ...(review.context ? [Text({ size: 'footnote', dimColor: true, wrap: 'wrap', children: `背景：${review.context}` })] : []),
     Text({ size: 'footnote', wrap: 'wrap', children: review.decision }),
     Text({ size: 'footnote', dimColor: true, wrap: 'wrap', children: `理由：${review.reason}` }),
     Text({ size: 'footnote', dimColor: true, wrap: 'wrap', children: `影响：${review.impact}` }),

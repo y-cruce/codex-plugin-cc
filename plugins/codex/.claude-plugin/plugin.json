@@ -1,6 +1,6 @@
 {
   "name": "codex",
-  "version": "1.4.220",
+  "version": "1.4.221",
   "description": "Use Codex from Claude Code to review code or delegate tasks.",
   "author": {
     "name": "OpenAI"

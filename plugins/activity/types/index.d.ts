@@ -60,6 +60,8 @@ export type ReviewItem = {
   itemId: string
   sessionId: string
   title: string
+  /** Background; absent on decisions recorded before it was required. */
+  context?: string
   decision: string
   reason: string
   impact: string

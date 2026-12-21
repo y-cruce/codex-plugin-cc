@@ -8,7 +8,8 @@ import { deliver, retry, submit } from '../plugins/activity/hooks/store.ts'
 
 const question = '保留旧接口吗？'
 const ask = { op: 'ask', title: '兼容性', question, options: [{label:'保留', recommended:true}, {label:'移除'}] }
-const decision = { op:'decision', title:'兼容期', decision:'保留两周', reason:'按已有迁移约定', impact:'推迟移除日期' }
+const decision = { op:'decision', title:'兼容期', context:'旧接口还有调用方', decision:'保留两周', reason:'按已有迁移约定', impact:'推迟移除日期' }
+const { context: _, ...noContext } = decision
 const record = (items, input, callId = 'v1') => applyRecord(items, input, 'A', 't1', callId, 1, 10).item
 
 test('同题保留 ID，问题和选项变化才变更版本，模型不能代替用户过目', () => {
@@ -31,7 +32,7 @@ test('同题保留 ID，问题和选项变化才变更版本，模型不能代�
     {op:'resolve', itemId:'d1', answer:'好'}, {op:'resolve', itemId:'v1'}, {op:'resolve', itemId:'v1', answer:'好', withdrawReason:'取消'},
     {op:'resolve', itemId:'找不到', answer:'好'}, {op:'ask',itemId:'v1', options:ask.options},
     {...ask,question:'问\n题？'}, {...ask,question:'问'.repeat(140)+'？'},
-    {...ask,options:[...ask.options,{label:'再等',recommended:true}]}, {...decision,reason:''}
+    {...ask,options:[...ask.options,{label:'再等',recommended:true}]}, {...decision,reason:''}, noContext
   ]) assert.throws(()=>record([first,review], wrong))
   assert.equal(record([],{op:'ask',title:'边界',question:'问'.repeat(139)+'？'}).options.length,0)
 })

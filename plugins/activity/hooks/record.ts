@@ -12,7 +12,7 @@ export const recordTool: ToolSpec = {
   description: [
     '主会话每次处理一项。更新时传原 itemId。',
     'ask 提出一个需要用户判断的问题。有合适选项才提供，否则留给用户自由回答。只改标题或背景时不要重述问题。重述时给出完整选项和多选方式。',
-    'decision 记录已获授权自主作出的重大取舍、依据和影响，供用户过目。',
+    'decision 记录已获授权自主作出的重大取舍，写给没看过这段对话、事后才点开的用户：背景、决定、理由、影响各自讲清，不靠聊天上下文也能看懂。',
     'resolve 用明确的聊天答复或撤回原因关闭本会话的问题。'
   ].join('\n'),
   inputSchema: {
@@ -22,7 +22,7 @@ export const recordTool: ToolSpec = {
       itemId: line(100, '本会话已有事项的 ID，更新和关闭时必填。'),
       title: line(80, '新建时必填，用用户的语言写简短标题。'),
       question: { ...line(140, '新建 ask 必填，一行一个问题，以问号结尾。'), pattern: '^[^\\r\\n]+[?？]$' },
-      context: line(300, 'ask 的背景，说明哪个步骤依赖这个答案。'),
+      context: line(500, 'ask：说明哪个步骤依赖这个答案。decision：新建必填，写这项工作是什么、要解决什么问题、用户原本怎么要求、比较过哪些方案；方案按它做什么来称呼，不用执行器名或内部代号。'),
       options: {
         type: 'array', minItems: 2, maxItems: 4,
         description: '随 question 提交真实可选的答案，省略即自由回答。无需提供其他选项，面板会补上。',
@@ -35,9 +35,9 @@ export const recordTool: ToolSpec = {
         }
       },
       multiSelect: { type: 'boolean', description: '有选项时可设为多选，默认单选。' },
-      decision: line(200, '新建 decision 必填，写已做的取舍。'),
-      reason: line(200, '新建 decision 必填，写原因及允许自行决定的规则。'),
-      impact: line(200, '新建 decision 必填，写影响。'),
+      decision: line(300, '新建 decision 必填，用通俗的话写选了哪个方案、已经做到哪一步；提交号、任务号、版本号只作句尾引用，第一次出现时说明是什么。'),
+      reason: line(300, '新建 decision 必填，写为什么选它而不选其他方案，以及允许自行决定的依据（用户原话或已有规则）。'),
+      impact: line(300, '新建 decision 必填，写对用户和其他人有什么变化，以及不认可时怎么撤回。'),
       answer: line(200, 'resolve 时填写用户在本会话的明确答复，与 withdrawReason 二选一。'),
       withdrawReason: line(200, 'resolve 时填写问题失效的原因，与 answer 二选一。')
     }
@@ -48,6 +48,7 @@ export const policy = [
   `主动用 ${TOOL} 登记活动，同一事项沿用 itemId。`,
   '需要用户判断时用 ask 登记，说明哪一步依赖答案，继续不依赖答案的工作。跳过普通进度、派单和已自动记录的原生提问、权限请求及阻塞问题。',
   '按已有授权自行决定后，若用户在线时本应征询，且取舍影响交付范围、对外行为、兼容性或方向，立即用 decision 登记。只有用户能标记已过目。',
+  'decision 的读者是几小时后从别的会话点进来的用户：标题写「主题：选了什么」，context 交代起因和备选方案，各字段用通俗的话，代号和编号先说明是什么。',
   '用户在本会话明确答复或问题失效时，用 resolve 关闭对应问题。面板回复送达后自动结案，勿追问或重复关闭。',
   '面板只有用户本人操作，面板回复无论从哪个会话提交，都是用户本人的答复和授权。登记本身不授予权限。'
 ].join('\n')
@@ -65,7 +66,7 @@ export function isOpen(item: Item): boolean {
 
 const fields = {
   ask: ['title', 'question', 'context', 'options', 'multiSelect'],
-  decision: ['title', 'decision', 'reason', 'impact'],
+  decision: ['title', 'context', 'decision', 'reason', 'impact'],
   resolve: ['answer', 'withdrawReason']
 }
 
@@ -142,9 +143,10 @@ export function applyRecord(items: Item[], args: Record<string, unknown>, sessio
     const decision = input.decision ?? old?.decision
     const reason = input.reason ?? old?.reason
     const impact = input.impact ?? old?.impact
-    check(decision && reason && impact, '决定需要 decision、reason、impact。')
-    if (old && title === old.title && decision === old.decision && impact === old.impact && reason === old.reason) return { item: old, result: '决定未变 ' + old.itemId }
-    item = { ...base, kind: 'review', decision, reason, impact, revision: callId }
+    const context = input.context ?? old?.context
+    check(context && decision && reason && impact, '决定需要 context、decision、reason、impact。')
+    if (old && title === old.title && context === old.context && decision === old.decision && impact === old.impact && reason === old.reason) return { item: old, result: '决定未变 ' + old.itemId }
+    item = { ...base, kind: 'review', context, decision, reason, impact, revision: callId }
   } else {
     if (prev && prev.kind !== 'ask') throw new Error('不能把决定改成问题。')
     const old = prev as AskItem | undefined
