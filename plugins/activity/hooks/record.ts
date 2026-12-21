@@ -11,7 +11,7 @@ export const recordTool: ToolSpec = {
   name: 'record', title: '登记活动', isDeferred: false,
   description: [
     '主会话每次处理一项。更新时传原 itemId。',
-    'ask 提出一个需要用户判断的问题。有合适选项才提供，否则留给用户自由回答。只改标题或背景时不要重述问题。重述时给出完整选项和多选方式。',
+    'ask 提出一个需要用户判断的问题，写给没看过这段对话、事后才点开的用户：context 讲清背景，选项说明各自的后果。有合适选项才提供，否则留给用户自由回答。只改标题或背景时不要重述问题。重述时给出完整选项和多选方式。',
     'decision 记录已获授权自主作出的重大取舍，写给没看过这段对话、事后才点开的用户：背景、决定、理由、影响各自讲清，不靠聊天上下文也能看懂。',
     'resolve 用明确的聊天答复或撤回原因关闭本会话的问题。'
   ].join('\n'),
@@ -22,14 +22,14 @@ export const recordTool: ToolSpec = {
       itemId: line(100, '本会话已有事项的 ID，更新和关闭时必填。'),
       title: line(80, '新建时必填，用用户的语言写简短标题。'),
       question: { ...line(140, '新建 ask 必填，一行一个问题，以问号结尾。'), pattern: '^[^\\r\\n]+[?？]$' },
-      context: line(500, 'ask：说明哪个步骤依赖这个答案。decision：新建必填，写这项工作是什么、要解决什么问题、用户原本怎么要求、比较过哪些方案；方案按它做什么来称呼，不用执行器名或内部代号。'),
+      context: line(500, '新建 ask 和 decision 必填，写给没看过对话的人。ask：这项工作是什么、卡在哪、为什么要用户来定、哪一步等这个答案、等待期间在做什么。decision：这项工作是什么、要解决什么问题、用户原本怎么要求、比较过哪些方案。方案按它做什么来称呼，不用执行器名或内部代号。'),
       options: {
         type: 'array', minItems: 2, maxItems: 4,
         description: '随 question 提交真实可选的答案，省略即自由回答。无需提供其他选项，面板会补上。',
         items: {
           type: 'object', additionalProperties: false, required: ['label'],
           properties: {
-            label: line(40, '简短且唯一的选项名。'), detail: line(120, '可选，补充影响。'),
+            label: line(40, '简短且唯一的选项名。'), detail: line(200, '写选它之后会怎么做、代价或风险；名称已说清时可省略。'),
             recommended: { type: 'boolean', description: '有推荐时最多标记一个。' }
           }
         }
@@ -48,7 +48,7 @@ export const policy = [
   `主动用 ${TOOL} 登记活动，同一事项沿用 itemId。`,
   '需要用户判断时用 ask 登记，说明哪一步依赖答案，继续不依赖答案的工作。跳过普通进度、派单和已自动记录的原生提问、权限请求及阻塞问题。',
   '按已有授权自行决定后，若用户在线时本应征询，且取舍影响交付范围、对外行为、兼容性或方向，立即用 decision 登记。只有用户能标记已过目。',
-  'decision 的读者是几小时后从别的会话点进来的用户：标题写「主题：选了什么」，context 交代起因和备选方案，各字段用通俗的话，代号和编号先说明是什么。',
+  'ask 和 decision 的读者是几小时后从别的会话点进来的用户：标题写主题（决定写「主题：选了什么」），context 交代起因、卡点和备选方案，选项 detail 写选它之后会怎么做；各字段用通俗的话，代号和编号先说明是什么。',
   '用户在本会话明确答复或问题失效时，用 resolve 关闭对应问题。面板回复送达后自动结案，勿追问或重复关闭。',
   '面板只有用户本人操作，面板回复无论从哪个会话提交，都是用户本人的答复和授权。登记本身不授予权限。'
 ].join('\n')
@@ -100,7 +100,7 @@ function validate(raw: Record<string, unknown>): Input {
       const label = option.label.trim()
       check(!labels.has(label), '选项名称不能重复。')
       labels.add(label)
-      if (option.detail !== undefined) check(validText(option.detail, 120), '选项说明为空或过长。')
+      if (option.detail !== undefined) check(validText(option.detail, 200), '选项说明为空或过长。')
       if (option.recommended !== undefined) check(typeof option.recommended === 'boolean', 'recommended 须是布尔值。')
       if (option.recommended) check(++recommendations <= 1, '最多推荐一个选项。')
       return { label, detail: option.detail, recommended: option.recommended || undefined }
@@ -157,6 +157,7 @@ export function applyRecord(items: Item[], args: Record<string, unknown>, sessio
     const same = old && normalizeQuestionText(text) === normalizeQuestionText(old.question) &&
       JSON.stringify(options) === JSON.stringify(old.options) && multiSelect === Boolean(old.multiSelect)
     const context = input.context ?? old?.context ?? ''
+    check(old || context, '新建提问请提供 context。')
     if (same && title === old.title && context === old.context && !old.blocked) return { item: old, result: '问题版本未变 ' + old.itemId }
     item = { ...base, kind: 'ask', question: text, options, multiSelect, context, turnId, askId: same ? old.askId : callId }
   }

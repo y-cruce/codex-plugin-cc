@@ -7,7 +7,7 @@ import { deriveInbox, openDetail, closeDetail, clearReadEntries } from '../plugi
 import { deliver, retry, submit } from '../plugins/activity/hooks/store.ts'
 
 const question = '保留旧接口吗？'
-const ask = { op: 'ask', title: '兼容性', question, options: [{label:'保留', recommended:true}, {label:'移除'}] }
+const ask = { op: 'ask', title: '兼容性', question, context: '删旧接口前要定', options: [{label:'保留', recommended:true}, {label:'移除'}] }
 const decision = { op:'decision', title:'兼容期', context:'旧接口还有调用方', decision:'保留两周', reason:'按已有迁移约定', impact:'推迟移除日期' }
 const { context: _, ...noContext } = decision
 const record = (items, input, callId = 'v1') => applyRecord(items, input, 'A', 't1', callId, 1, 10).item
@@ -32,9 +32,9 @@ test('同题保留 ID，问题和选项变化才变更版本，模型不能代�
     {op:'resolve', itemId:'d1', answer:'好'}, {op:'resolve', itemId:'v1'}, {op:'resolve', itemId:'v1', answer:'好', withdrawReason:'取消'},
     {op:'resolve', itemId:'找不到', answer:'好'}, {op:'ask',itemId:'v1', options:ask.options},
     {...ask,question:'问\n题？'}, {...ask,question:'问'.repeat(140)+'？'},
-    {...ask,options:[...ask.options,{label:'再等',recommended:true}]}, {...decision,reason:''}, noContext
+    {...ask,options:[...ask.options,{label:'再等',recommended:true}]}, {...decision,reason:''}, noContext, {op:'ask',title:'缺背景',question:'缺背景吗？'}
   ]) assert.throws(()=>record([first,review], wrong))
-  assert.equal(record([],{op:'ask',title:'边界',question:'问'.repeat(139)+'？'}).options.length,0)
+  assert.equal(record([],{op:'ask',title:'边界',context:'边界',question:'问'.repeat(139)+'？'}).options.length,0)
 })
 
 function host() {
@@ -173,7 +173,7 @@ test('打开会话在目标 Desktop 延续原详情和列表位置，同会话�
 test('Desktop 首次提交只生成草稿并聚焦发送，确认后正文和事项说明分开发送', async () => {
   const $ = host()
   const source = newSession('A','/demo','点验',true,1)
-  put(source,record([], {op:'ask',title:'布局',question:'选哪种布局？'}))
+  put(source,record([], {op:'ask',title:'布局',context:'改版',question:'选哪种布局？'}))
   await $.store.set('s:A', source)
   const {register} = await import('../plugins/activity/hooks/register.ts?draft')
   const hooks = new Map(), buttons = new Map()
@@ -377,8 +377,12 @@ test('实际注册的钩子只向主会话开放工具，合并定期提醒，�
   const seq=$.state.get('sequence')
   await call('tool.call'+TOOL,{...ask,question:'问题1？',tool:TOOL,tool_use_id:'duplicate'})
   assert.equal($.state.get('sequence'),seq)
-  await call('session.state',{status:'waiting',waitingFor:'input needed'})
-  assert.ok($.state.get('s:A').session.waiting)
+  await call('tool.call',{tool:'Bash',description:'删除临时目录',command:'rm -rf .tmp/x'},async e=>{
+    await call('session.state',{status:'waiting',waitingFor:'permission prompt'})
+    return e
+  })
+  assert.equal($.state.get('s:A').session.waiting.summary,'等待权限确认：Bash')
+  assert.equal($.state.get('s:A').session.waiting.detail,'删除临时目录\nrm -rf .tmp/x\n请到原会话处理。')
   await call('session.state',{status:'idle'})
   assert.equal($.state.get('s:A').session.waiting,null)
   assert.equal($.state.get('s:A').items.filter(isOpen).length,6)

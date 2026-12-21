@@ -563,9 +563,8 @@ function askDetail(
 
 function waitingDetail(ui: ActivityUI, waiting: SessionWaiting) {
   const { Text } = ui
-  return [
-    Text({ size: 'footnote', dimColor: true, wrap: 'wrap', children: waiting.detail }),
-  ]
+  return waiting.detail.split('\n').filter(Boolean).map(line =>
+    Text({ size: 'footnote', dimColor: true, wrap: 'wrap', children: line }))
 }
 
 function reviewDetail(ui: ActivityUI, review: ReviewItem) {

@@ -88,7 +88,7 @@ export type WaitingKind = 'permission' | 'ask_user_question' | 'input'
 export type SessionWaiting = {
   number: number
   kind: WaitingKind
-  /** First line of AskUserQuestion prompt or permission action summary. */
+  /** First line of the AskUserQuestion prompt, or the tool awaiting permission. */
   summary: string
   detail: string
   since: number

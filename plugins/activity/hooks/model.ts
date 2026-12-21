@@ -169,7 +169,7 @@ function buildActiveEntries(state: ActivityState): ActivityEntry[] {
         session,
         at: session.waiting.since,
         title: session.waiting.summary,
-        preview: session.waiting.detail,
+        preview: session.waiting.detail.split('\n')[0],
         todo: true,
         read: false,
         waiting: session.waiting,

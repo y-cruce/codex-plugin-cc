@@ -241,7 +241,21 @@ let wrap: Wrap = {}
 let fromActivity = false
 let nextSource: 'person' | 'reply' | undefined
 let display: TurnDisplay | undefined
-let pendingQuestion = ''
+type Pending = { kind: 'permission' | 'ask_user_question', summary: string, detail: string }
+// Tool calls in flight, so a wait on the person can say what it is waiting on.
+const calls = new Map<object, Pending>()
+
+function pendingOf(e: Record<string, unknown>): Pending {
+  const text = (value: unknown) => typeof value === 'string' ? value.trim() : ''
+  if (e.tool === 'AskUserQuestion') {
+    const questions = (e.questions as { question?: string, options?: { label?: string, description?: string }[] }[] | undefined) ?? []
+    const detail = questions.map(q => [text(q.question), ...(q.options ?? []).map(o =>
+      '· ' + text(o.label) + (text(o.description) ? '：' + text(o.description) : ''))].join('\n')).join('\n')
+    return { kind: 'ask_user_question', summary: text(questions[0]?.question).split('\n')[0], detail: detail.slice(0, 800) }
+  }
+  const target = text(e.command) || text(e.file_path) || text(e.notebook_path) || text(e.url) || text(e.path)
+  return { kind: 'permission', summary: '等待权限确认：' + text(e.tool), detail: [text(e.description), target].filter(Boolean).join('\n').slice(0, 400) }
+}
 const polling = new Set(['mcp__codex__status', 'mcp__codex__tasks', 'TaskOutput', 'TaskList', 'TaskGet', 'ToolSearch'])
 
 async function initSession($: Api, id: string, root: string, title: string, desktop: boolean) {
@@ -276,11 +290,13 @@ async function setWaiting($: Api, id: string, state: SessionState) {
   if (!d || (!d.session.waiting && state.status !== 'waiting')) return
   const n = state.status === 'waiting' ? d.session.waiting?.number ?? await allocate($) : 0
   const permission = state.waitingFor === 'permission prompt'
+  const pending = [...calls.values()]
+  const call = pending.find(c => c.kind === 'ask_user_question') ?? (permission ? pending.at(-1) : undefined)
   await updateSession($, id, data => {
     data.session.waiting = state.status !== 'waiting' ? null : {
-      number: n, since: Date.now(), kind: permission ? 'permission' : pendingQuestion ? 'ask_user_question' : 'input',
-      summary: permission ? '等待权限确认' : pendingQuestion || '等待输入',
-      detail: '请到原会话处理。'
+      number: n, since: Date.now(), kind: call?.kind ?? (permission ? 'permission' : 'input'),
+      summary: call?.summary || (permission ? '等待权限确认' : '等待输入'),
+      detail: [call?.detail, '请到原会话处理。'].filter(Boolean).join('\n')
     }
   })
 }
@@ -376,16 +392,18 @@ export const register: Register = on => {
     return next(e)
   })
   on('tool.call', async (_, e, next) => {
-    if (e.agentId || e.tool === TOOL) return next(e)
-    if (e.tool === 'mcp__ccd_turn__wrap_up') {
-      const result = await next(e)
-      if (!result.deny) wrap = { ask: e.ask as string, blocked: e.blocked === true, recap: e.recap as string, actions: e.actions as Wrap['actions'] }
-      return result
-    }
-    if (!polling.has(e.tool)) working = true
-    if (e.tool !== 'AskUserQuestion') return next(e)
-    pendingQuestion = (e as { questions?: { question?: string }[] }).questions?.[0]?.question?.split('\n')[0] ?? ''
-    try { return await next(e) } finally { pendingQuestion = '' }
+    const key = {}
+    calls.set(key, pendingOf(e as unknown as Record<string, unknown>))
+    try {
+      if (e.agentId || e.tool === TOOL) return await next(e)
+      if (e.tool === 'mcp__ccd_turn__wrap_up') {
+        const result = await next(e)
+        if (!result.deny) wrap = { ask: e.ask as string, blocked: e.blocked === true, recap: e.recap as string, actions: e.actions as Wrap['actions'] }
+        return result
+      }
+      if (!polling.has(e.tool)) working = true
+      return await next(e)
+    } finally { calls.delete(key) }
   })
   on('session.state', async ($, e, next) => {
     const out = await next(e)
