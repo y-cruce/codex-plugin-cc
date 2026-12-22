@@ -3,6 +3,7 @@ import type {
   ActiveComposer,
   ActivityState,
   AskItem,
+  AskOption,
   FailedTurnItem,
   FilterTab,
   ReviewItem,
@@ -399,6 +400,35 @@ function renderNumberedOptionsGroup(
   })
 }
 
+/** An answered or withdrawn question stays readable: its choices without buttons, then the answer. */
+function answeredNodes(ui: ActivityUI, item: AskItem, options: readonly AskOption[], actions: ActivityViewActions): ViewNode[] {
+  const { Box, Text, Button } = ui
+  const { reply, resolution } = item
+  const isChosen = (label: string) => `、${reply?.answer ?? ''}、`.includes(`、${label}、`)
+  return [
+    ...options.map(option => Box({
+      flexDirection: 'column',
+      children: [
+        Text({
+          size: 'footnote',
+          weight: isChosen(option.label) ? 'medium' : 'regular',
+          dimColor: !isChosen(option.label),
+          wrap: 'wrap',
+          children: `${isChosen(option.label) ? '✓' : '·'} ${option.label}`,
+        }),
+        ...(option.detail ? [Text({ size: 'caption', dimColor: true, wrap: 'wrap', children: option.detail })] : []),
+      ],
+    })),
+    Text({ size: 'footnote', weight: 'medium', wrap: 'wrap', children: reply ? `你的回复：${reply.answer}` : resolution ?? '' }),
+    ...(reply?.deliveryStatus === 'pending_retry'
+      ? [Box({
+          flexDirection: 'row',
+          children: [Button({ key: `act_retry_${item.itemId}`, label: '重试', onPress: () => actions.onRetry(item.itemId) })],
+        })]
+      : []),
+  ]
+}
+
 function askDetail(
   ui: ActivityUI,
   state: ActivityState,
@@ -419,7 +449,6 @@ function askDetail(
   const selectedLabels = multiEntry && multiEntry.askId === view.askId ? multiEntry.selected : []
   const isMulti = Boolean(view.multiSelect)
 
-  // Receipt / stale status lives solely on Line 3; expanded area keeps ONLY the needed action.
   if (item.staleNotice) {
     return [
       Box({
@@ -438,31 +467,12 @@ function askDetail(
     ]
   }
 
-  if (item.reply) {
-    if (item.reply.deliveryStatus === 'pending_retry') {
-      return [
-        Box({
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 'xs',
-          children: [
-            Button({
-              key: `act_retry_${item.itemId}`,
-              label: '重试',
-              onPress: () => actions.onRetry(item.itemId),
-            }),
-          ],
-        }),
-      ]
-    }
-    return []
-  }
-
   const children: ReturnType<ActivityUI['Box'] | ActivityUI['Text'] | ActivityUI['Button']>[] = [
     Text({ size: 'footnote', dimColor: true, wrap: 'wrap', children: view.context }),
   ]
 
-  if (draft?.askId && draft.askId !== view.askId) children.push(Text({ size: 'caption', color: 'warning', children: '草稿属于旧问题，请重写后再发。' }))
+  const answered = Boolean(item.reply || item.resolution)
+  if (!answered && draft?.askId && draft.askId !== view.askId) children.push(Text({ size: 'caption', color: 'warning', children: '草稿属于旧问题，请重写后再发。' }))
 
   // Quiet single-line superseded reply note on refreshed v2 (only shown here, never duplicated in Line 3)
   if (item.supersededReplies && item.supersededReplies.length > 0) {
@@ -480,6 +490,11 @@ function askDetail(
 
   if (normalizeQuestionText(view.question) !== normalizeQuestionText(entry.title)) {
     children.push(Text({ weight: 'semibold', wrap: 'wrap', children: view.question }))
+  }
+
+  if (answered) {
+    children.push(...answeredNodes(ui, item, orderedOptions, actions))
+    return children
   }
 
   // No options: fixed choices would be artificial, so the reply is free text only.
@@ -700,8 +715,8 @@ function entryDetailNodes(
 ): ViewNode[] {
   // A decision is reviewed as soon as it opens, so its body stays readable after that.
   if (entry.kind === 'review' && entry.review) return reviewDetail(ui, entry.review)
-  if (entry.gone) return []
   if (entry.kind === 'ask' && entry.ask) return askDetail(ui, state, entry, entry.ask, actions)
+  if (entry.gone) return []
   if (entry.kind === 'waiting' && entry.waiting) return waitingDetail(ui, entry.waiting)
   if (entry.kind === 'turn' && entry.turns) return turnDetail(ui, entry, entry.turns, now)
   if (entry.kind === 'turn_failed' && entry.failedTurn) return failedTurnDetail(ui, entry.failedTurn)
@@ -711,7 +726,8 @@ function entryDetailNodes(
 /** Status shown under the title (Orca 「已完成」 slot, colored); receipts and errors live here in the detail page. */
 function detailStatus(entry: ActivityEntry): { label: string; color?: Color } {
   if (entry.gone) {
-    const label = entry.goneReason ?? '已处理'
+    // The full answer is in the body, so an ask only names its outcome here.
+    const label = entry.ask?.reply ? '已回复' : entry.ask?.resolution?.split('：')[0] ?? entry.goneReason ?? '已处理'
     return { label, color: label.startsWith('已撤回') || label === '不再需要你' ? 'subtle' : 'success' }
   }
   if (entry.deliveryStatus === 'sending') return { label: '发送中…', color: 'subtle' }

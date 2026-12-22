@@ -177,7 +177,8 @@ test('Desktop 首次提交只生成草稿并聚焦发送，确认后正文和事
   await $.store.set('s:A', source)
   const {register} = await import('../plugins/activity/hooks/register.ts?draft')
   const hooks = new Map(), buttons = new Map()
-  let input, focus
+  let input, focus, tick
+  $.clock.every = (_, fn) => { tick = fn }
   const notes = []
   register((name, match, fn) => hooks.set(match.component || name, fn ?? match))
   const fire = (name,e={}) => hooks.get(name)($,e,async v=>v)
@@ -206,6 +207,12 @@ test('Desktop 首次提交只生成草稿并聚焦发送，确认后正文和事
   assert.equal(send.label,'发送 ↵')
   await send.onPress()
   await new Promise(setImmediate)
+  for (const step of ['发送中', '已回复']) {
+    const page = JSON.stringify(await draw())
+    for (const text of [step, '改版', '选哪种布局？', '你的回复：紧凑列表']) assert.ok(page.includes(text), step + ' 缺少 ' + text)
+    tick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
   assert.equal($.submitted.length,1)
   const [reply] = $.submitted
   assert.equal(reply.text,'紧凑列表')

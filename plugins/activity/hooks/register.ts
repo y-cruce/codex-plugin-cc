@@ -160,7 +160,7 @@ async function refresh($: Api) {
     state = next
     const inbox = deriveInbox(state)
     const opened = inbox.shownEntries.find(i => i.key === state.openedKey)
-    if (state.detailOpen && opened?.gone && opened.kind !== 'review' && !deriveInbox(prior).shownEntries.find(i => i.key === state.openedKey)?.gone) {
+    if (state.detailOpen && opened?.gone && !opened.ask && !opened.review && !deriveInbox(prior).shownEntries.find(i => i.key === state.openedKey)?.gone) {
       back($)
     } else {
       if (inbox.pendingCount && !deriveInbox(prior).pendingCount) $.ui.toast('收到新活动，当前阅读位置已保留')
