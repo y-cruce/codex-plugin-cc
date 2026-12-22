@@ -244,7 +244,7 @@ test('另一个问题的回复、无关回合与等待结束不撤待答；拒�
   assert.equal($.submitted.length,1)
   assert.equal($.submitted[0].wait,false)
   assert.equal($.submitted[0].consent,undefined)
-  assert.equal($.submitted[0].text,`蓝\n回复 #${second.number}「什么颜色？」。该问题已结案，无需再问或调用 resolve。`)
+  assert.equal($.submitted[0].text,`蓝\n回复 #${second.number}「什么颜色？」`)
   assert.equal(deriveInbox(mergeInbox(emptyState(),[get()],{},[],false,18)).counts.todo,1)
   assert.equal(record(get().items,{op:'resolve',itemId:second.itemId,answer:'蓝'}),get().items[0])
   const first = get().items[1]

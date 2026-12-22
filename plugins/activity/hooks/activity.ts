@@ -140,7 +140,7 @@ export function settle(data: Ledger, r: Reply, now: number) {
 }
 
 export function replyContext(item: AskItem) {
-  return `回复 #${item.number}「${item.question}」。该问题已结案，无需再问或调用 resolve。`
+  return `回复 #${item.number}「${item.question}」`
 }
 
 export function mergeInbox(state: ActivityState, ledgers: Ledger[], marks: Record<string, EntryMark>, replies: Reply[], reading: boolean, now: number): ActivityState {
