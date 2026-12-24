@@ -274,6 +274,21 @@ test('另一个问题的回复、无关回合与等待结束不撤待答；拒�
   assert.equal(isOpen(get().items[0]),false)
 })
 
+test('面板只列近三天的对话和失败回合，未结事项不受限', () => {
+  const DAY = 86400_000, now = 10 * DAY
+  const d = newSession('A','/demo','样例',true,1)
+  put(d,record([],ask))
+  const finish = (turnId, reason, at) => finishTurn(d,{turnId,reason,answer:'完成'},{},false,2,at,{prompt:'检查'})
+  const keys = () => deriveInbox(mergeInbox(emptyState(),[d],{},[],false,now)).allEntries.map(i => i.key).sort()
+  finish('t1','answer',now - 4 * DAY)
+  finish('t2','error',now - 4 * DAY)
+  assert.deepEqual(keys(),['ask:v1'])
+  finish('t3','answer',now - 2 * DAY)
+  finish('t4','error',now - 2 * DAY)
+  assert.deepEqual(keys(),['ask:v1','failed:t4','turn:A'])
+  assert.equal(mergeInbox(emptyState(),[d],{},[],false,now).sessions.A.turnsTotal,1)
+})
+
 test('本会话正忙时面板回复插进当前轮，不等回合结束', async () => {
   const $ = host()
   $.session.info = async () => ({ state: { status: 'busy' } })

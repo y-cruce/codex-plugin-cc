@@ -3,6 +3,8 @@ import { deriveInbox, freezeCurrentList, normalizeQuestionText } from './model.t
 import { isOpen, versionOf, type Item } from './record.ts'
 
 export const WEEK = 7 * 86400_000
+// The pane shows the last three days; ledgers keep a week.
+const SHOWN = 3 * 86400_000
 export const LIVE = 90_000
 export type Ledger = {
   session: SessionRecord
@@ -150,10 +152,10 @@ export function mergeInbox(state: ActivityState, ledgers: Ledger[], marks: Recor
     const s = d.session
     const online = now - d.seen < LIVE
     const readAt = marks['turn:' + s.sessionId]?.readAt ?? 0
-    const times = d.times.filter(t => t >= now - WEEK)
+    const times = d.times.filter(t => t >= now - SHOWN)
     sessions[s.sessionId] = { ...s, online, waiting: online ? s.waiting : null,
-      turns: s.turns.filter(t => t.at >= now - WEEK), turnsTotal: times.length, turnsUnread: times.filter(t => t > readAt).length }
-    failedTurns.push(...d.failures.filter(t => t.at >= now - WEEK))
+      turns: s.turns.filter(t => t.at >= now - SHOWN), turnsTotal: times.length, turnsUnread: times.filter(t => t > readAt).length }
+    failedTurns.push(...d.failures.filter(t => t.at >= now - SHOWN))
     for (const item of d.items) {
       if (item.kind === 'review') {
         reviews.push(item)
