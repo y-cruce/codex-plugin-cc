@@ -523,3 +523,41 @@ test("endings delivered elsewhere join an existing watch record and never start 
   assert.equal(await recordTerminalReports(repo, "s1", ["job-a", "job-old"]), true);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).sort(), ["job-a", "job-old"]);
 });
+
+test("unacknowledged outbox events do not prevent idle exit or rewrite activity every poll", async (t) => {
+  isolateTestEnvironment(t);
+  const root = makeTempDir("codex-outbox-idle-");
+  const directorStateDir = path.join(root, "state", "repo");
+  const terminalReportsFile = path.join(root, "terminal-reports.json");
+  const finishedJob = { id: "job-stuck", sessionId: "sess-stuck", threadId: "thread-1", status: "completed" };
+  const event = directorEvent(finishedJob, "job.completed", {}, directorStateDir);
+  const paths = eventPaths(event);
+  durableJson(paths.item, { ...event, acceptedAt: "2026-12-25T00:00:00.000Z" });
+  const activityFile = path.join(paths.directory, "activity.json");
+  durableJson(activityFile, { at: 1000 });
+  const initialActivity = fs.readFileSync(activityFile, "utf8");
+
+  let clock = 10_000;
+  const times = [10_000, 10_000, 10_500, 70_000];
+  let idx = 0;
+  const emitted = [];
+  await streamJobEvents("/repo", { pollMs: 1, exitIdleMs: 60_000, session: "sess-stuck" }, {
+    snapshot: () => ({ running: [], latestFinished: null, recent: [] }),
+    status: async () => ({}),
+    readJob: () => null,
+    acknowledge: async () => assert.fail("Unexpected acknowledgement"),
+    claimQuestion: async () => true,
+    terminalReportsFile,
+    directorStateDir,
+    now: () => {
+      if (idx < times.length) clock = times[idx++];
+      return clock;
+    },
+    // Intentionally do NOT commit receipt so the outbox item stays pending.
+    writeLine: async (line) => { emitted.push(stripDeliveryTags(line)); }
+  });
+
+  assert.equal(emitted.filter((line) => line.startsWith("DONE job=job-stuck")).length, 1);
+  assert.ok(emitted.some((line) => line.startsWith("IDLE_EXIT")), `expected IDLE_EXIT, got: ${emitted.join(" | ")}`);
+  assert.equal(fs.readFileSync(activityFile, "utf8"), initialActivity, "throttled outbox polls must not rewrite activity.json");
+});

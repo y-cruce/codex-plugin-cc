@@ -95,6 +95,9 @@ export function registerDirectorTranscript(root, sessionId, source) {
   if (readJson(file)?.source !== source) durableJson(file, { source });
 }
 
+const negativeTranscriptCache = new Map();
+const NEGATIVE_TRANSCRIPT_TTL_MS = 60_000;
+
 function directorTranscript(root, sessionId) {
   const known = readJson(path.join(sessionDirectory(root, sessionId), "transcript.json"))?.source;
   if (known) return known;
@@ -106,14 +109,28 @@ function directorTranscript(root, sessionId) {
   // A plugin reload may predate registration of the transcript location. Find
   // that session once without reading other sessions' contents.
   if (!/^[a-f0-9-]{36}$/.test(sessionId)) return null;
+  const cacheKey = `${root}\0${sessionId}`;
+  const cachedUntil = negativeTranscriptCache.get(cacheKey) ?? 0;
+  if (cachedUntil > Date.now()) return null;
   const projects = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects");
   let entries;
   try { entries = fs.readdirSync(projects, { withFileTypes: true }); }
-  catch (error) { if (error.code === "ENOENT") return null; throw error; }
+  catch (error) {
+    if (error.code === "ENOENT") {
+      negativeTranscriptCache.set(cacheKey, Date.now() + NEGATIVE_TRANSCRIPT_TTL_MS);
+      return null;
+    }
+    throw error;
+  }
   const sources = entries.filter(entry => entry.isDirectory()).map(entry => path.join(projects, entry.name, `${sessionId}.jsonl`))
     .filter(file => fs.existsSync(file)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-  if (sources.length) registerDirectorTranscript(root, sessionId, sources[0]);
-  return sources[0] ?? null;
+  if (sources.length) {
+    negativeTranscriptCache.delete(cacheKey);
+    registerDirectorTranscript(root, sessionId, sources[0]);
+    return sources[0];
+  }
+  negativeTranscriptCache.set(cacheKey, Date.now() + NEGATIVE_TRANSCRIPT_TTL_MS);
+  return null;
 }
 
 // Moving a conversation to the background (left arrow) starts a new session
@@ -296,14 +313,18 @@ export async function reserveDirectorEvents(events, route, { attemptMs = 5000 } 
   const pending = [];
   const recovered = new Set();
   for (const event of new Map(events.filter(Boolean).map((e) => [e.eventId, e])).values()) {
-    retainEvent(event);
     const paths = eventPaths(event);
+    const attempt = attemptFile(event, route);
+    const alreadyRetained = fs.existsSync(paths.item);
+    // Lock-free fast path for already-retained events still inside their attempt
+    // window: avoids repeated fsyncs, O(N^2) outbox scans, and lock-dir churn.
+    if (alreadyRetained && (readJson(attempt)?.until ?? 0) > Date.now()) continue;
+    if (!alreadyRetained) retainEvent(event);
     if (!recovered.has(paths.directory)) {
       await recoverConsumedDirectorEvents(deliveryRoot(event.stateDir), event.sessionId);
       recovered.add(paths.directory);
     }
     const lease = await lock(paths.lock);
-    const attempt = attemptFile(event, route);
     try {
       if (!isDirectorEventPending(event) || (readJson(attempt)?.until ?? 0) > Date.now()) continue;
       durableJson(attempt, { until: Date.now() + attemptMs });

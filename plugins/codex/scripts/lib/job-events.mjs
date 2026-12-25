@@ -96,6 +96,7 @@ export async function streamJobEvents(cwd, { pollMs = 2000, questionRemindMs = D
   const notifications = new Set();
   const acknowledgedNotes = new Set();
   const brokerFailures = new Map();
+  const seenOutbox = new Set();
   let lastActiveAt = now();
   while (!signal?.aborted) {
     const report = snapshot(cwd, { all: true, threadRecords: false });
@@ -111,9 +112,12 @@ export async function streamJobEvents(cwd, { pollMs = 2000, questionRemindMs = D
       for (const event of pendingEvents(deliveryRoot(directorStateDir), session)) {
         if (signal?.aborted) break;
         if (!isDirectorEventPending(event) || confirmedRoute(event)) continue;
-        await deliverDirectorEvents([event], "monitor", () => writeLine(taggedLine(outboxLine(event), event)),
+        const sent = await deliverDirectorEvents([event], "monitor", () => writeLine(taggedLine(outboxLine(event), event)),
           { attemptMs: MONITOR_ATTEMPT_MS });
-        lastActiveAt = now();
+        if (sent && !seenOutbox.has(event.eventId)) {
+          seenOutbox.add(event.eventId);
+          lastActiveAt = now();
+        }
       }
     }
     // The first snapshot establishes what was already over before this watch.
