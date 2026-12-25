@@ -399,6 +399,7 @@ export class AcpExecutorJobPort {
     const active = this.activeTurn;
     if (!active || params.sessionId !== this.sessionId) return Promise.resolve();
     const update = params.update;
+    this.refreshPiModelWait(update);
     const trackStep = this.antigravityPromptSteering;
     this.updateTail = this.updateTail.then(async () => {
       if (trackStep && update.sessionUpdate !== "usage_update") active.stepOpen = true;
@@ -619,6 +620,33 @@ export class AcpExecutorJobPort {
       ...(request.type === "boolean" ? { type: "boolean" } : {}), value: request.value });
   }
 
+  refreshPiModelWait(update) {
+    const active = this.activeTurn;
+    const wait = active?.piWait;
+    if (!wait || !active.accepting || active.cancelling || active.interrupting || this.closed) return;
+    if (update) {
+      const kind = update.sessionUpdate;
+      if (kind === "tool_call" || kind === "tool_call_update") {
+        // Pi streams tool arguments as pending while the model is still generating.
+        if (update.toolCallId != null) {
+          const id = String(update.toolCallId);
+          if (update.status === "in_progress") wait.tools.add(id);
+          else if (["completed", "failed", "cancelled"].includes(update.status)) wait.tools.delete(id);
+        }
+      } else if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
+        if (!update.content || (update.content.type === "text" && !update.content.text)) return;
+      } else if (!["plan", "plan_update", "plan_removed"].includes(kind)) return;
+    }
+    clearTimeout(wait.timer);
+    if (wait.tools.size || this.questions.size || this.permissions.size) return;
+    wait.timer = setTimeout(() => {
+      if (this.activeTurn !== active || !active.accepting || active.cancelling || active.interrupting || this.closed) return;
+      const error = new Error(`Pi model wait timed out after ${wait.ms / 1000}s without progress`);
+      this.failTimedOutTurn(active, Object.assign(error, { code: "PI_MODEL_STALL_TIMEOUT" }));
+    }, wait.ms);
+    wait.timer.unref?.();
+  }
+
   async startTurn(request) {
     if (this.failure) throw this.failure;
     if (this.activeTurn) throw Object.assign(new Error("A turn is already active."), { code: "INVALID_STATE" });
@@ -628,6 +656,12 @@ export class AcpExecutorJobPort {
       stderrOffset: this.stderr.length, stepOpen: false, lastPushedAssistantId: null };
     this.activeTurn = active;
     const failed = new Promise((_, reject) => { active.fail = reject; });
+    if (isPiAcp(this.initializeResponse)) {
+      const value = Number(this.env.CODEX_PI_MODEL_STALL_TIMEOUT_MS?.trim() || NaN);
+      const ms = Number.isFinite(value) ? value : 420_000;
+      if (ms > 0) active.piWait = { ms: Math.min(2_147_483_647, Math.max(1, ms)), tools: new Set() };
+      this.refreshPiModelWait();
+    }
     active.response = this.promptResponse(request.prompt, request.sessionId);
     active.done = Promise.race([(async () => {
       let value;
@@ -643,6 +677,7 @@ export class AcpExecutorJobPort {
         break;
       }
       active.accepting = false;
+      clearTimeout(active.piWait?.timer);
       await this.updateTail;
       await this.cancelPending();
       if (active.error) throw active.error;
@@ -650,6 +685,7 @@ export class AcpExecutorJobPort {
         lastPushedAssistantId: active.lastPushedAssistantId });
     })().catch((error) => { throw active.error ?? error; }), failed]);
     const settled = () => {
+      clearTimeout(active.piWait?.timer);
       active.accepting = false;
       if (this.activeTurn === active) this.activeTurn = null;
     };
@@ -859,6 +895,19 @@ export class AcpExecutorJobPort {
     return { answer: response.content.answer };
   }
 
+  failTimedOutTurn(active, error) {
+    active.error ??= error;
+    this.failure = active.error;
+    active.accepting = false;
+    void this.stopTurn({ sessionId: this.sessionId, turnId: active.turnId, timeoutMs: this.cancelTimeoutMs }, true)
+      .catch((cause) => {
+        if (this.activeTurn === active) {
+          active.error.message += ` Interrupt failed: ${cause.message}`;
+          active.fail(active.error);
+        }
+      });
+  }
+
   waitForAnswer(requests, entry) {
     return new Promise((resolve) => {
       const pending = { ...entry, resolve };
@@ -866,23 +915,13 @@ export class AcpExecutorJobPort {
         if (requests.get(entry.requestId) !== pending) return;
         this.settlePending(pending, "expired");
         const active = this.activeTurn;
-        const sameTurn = active && active.turnId === pending.turnId;
-        if (sameTurn) {
-          active.error ??= Object.assign(new Error("Waiting for user answer timed out."), { code: "INPUT_TIMEOUT" });
-          this.failure = active.error;
-          active.accepting = false;
-        }
-        const stopped = sameTurn ? this.stopTurn({ sessionId: this.sessionId, turnId: active.turnId,
-          timeoutMs: this.cancelTimeoutMs }, true) : this.cancelPending();
-        void stopped.catch((error) => {
-          if (sameTurn && this.activeTurn === active) {
-            active.error.message += ` Interrupt failed: ${error.message}`;
-            active.fail(active.error);
-          }
-        });
+        if (active && active.turnId === pending.turnId) {
+          this.failTimedOutTurn(active, Object.assign(new Error("Waiting for user answer timed out."), { code: "INPUT_TIMEOUT" }));
+        } else void this.cancelPending().catch(() => {});
       }, this.inputTimeoutMs);
       pending.timer.unref?.();
       requests.set(entry.requestId, pending);
+      this.refreshPiModelWait();
     });
   }
 
@@ -952,6 +991,7 @@ export class AcpExecutorJobPort {
     if (!pending) throw Object.assign(new Error("Question is not pending."), { code: "REQUEST_NOT_PENDING" });
     this.settlePending(pending, "resolved");
     this.questions.delete(String(request.requestId));
+    this.refreshPiModelWait();
     clearTimeout(pending.timer);
     const response = request.action === "accept"
       ? { action: "accept", content: elicitationContent(request.values, pending.payload.fields,
@@ -968,6 +1008,7 @@ export class AcpExecutorJobPort {
     if (!pending) throw Object.assign(new Error("Permission request is not pending."), { code: "REQUEST_NOT_PENDING" });
     this.settlePending(pending, "resolved");
     this.permissions.delete(String(request.requestId));
+    this.refreshPiModelWait();
     clearTimeout(pending.timer);
     const outcome = request.outcome === "selected" ? { outcome: "selected", optionId: request.optionId } : { outcome: "cancelled" };
     pending.resolve({ outcome });
@@ -1009,6 +1050,7 @@ export class AcpExecutorJobPort {
       await this.adapter.emit("question.closed", { requestId: pending.requestId, reason: "cancelled" },
         { requestId: pending.requestId }, response, pending.method);
     }
+    this.refreshPiModelWait();
   }
 
   async stopTurn(request, cancelling) {
@@ -1018,6 +1060,7 @@ export class AcpExecutorJobPort {
     if (!cancelling && request.replacementPrompt) this.replacementPrompt = request.replacementPrompt;
     active.interrupting = !cancelling;
     active.cancelling = cancelling;
+    clearTimeout(active.piWait?.timer);
     await this.cancelPending();
     // Stored before the cancel is sent, not after the turn has ended. The
     // cancel cannot be taken back, so a replacement kept only on the one path
@@ -1079,6 +1122,7 @@ export class AcpExecutorJobPort {
   async close() {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.activeTurn?.piWait?.timer);
     await this.control?.close();
     await this.cancelPending();
     if (this.proc && this.proc.exitCode === null) {

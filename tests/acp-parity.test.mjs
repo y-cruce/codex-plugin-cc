@@ -34,6 +34,123 @@ const permission = (toolCallId, options = [{ optionId: "first", name: "First", k
   { optionId: "second", name: "Second", kind: "allow_once" }]) =>
   ({ toolCall: { toolCallId, title: "Which source?" }, options });
 
+function piFixture(t) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { port, pushes } = portFixture({ env: { CODEX_PI_MODEL_STALL_TIMEOUT_MS: "20" } });
+  port.initializeResponse = { agentInfo: { name: "pi-acp" } };
+  port.activeTurn = null;
+  port.exitPromise = new Promise(() => {});
+  let finish;
+  port.connection = { prompt: () => new Promise(resolve => { finish = stopReason => resolve({ stopReason }); }),
+    cancel: t.mock.fn(async () => finish("cancelled")) };
+  const update = payload => port.acceptSessionUpdate({ sessionId: port.sessionId, update: payload });
+  return { port, pushes, update, finish: () => finish("end_turn") };
+}
+
+test("Pi model silence after progress fails the job and notifies the director once", async (t) => {
+  const { port, pushes, update } = piFixture(t);
+  t.mock.method(AcpExecutorJobPort, "open", async () => port);
+  port.startSession = async () => ({ sessionId: port.sessionId });
+  port.runtime.close = async () => {};
+  const failed = assert.rejects(runAcpTurn("/tmp", { prompt: "work" }), { code: "PI_MODEL_STALL_TIMEOUT" });
+  await new Promise(setImmediate);
+  t.mock.timers.tick(15);
+  await update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } });
+  t.mock.timers.tick(15);
+  await update({ sessionUpdate: "tool_call", toolCallId: "stream", status: "pending", title: "bash" });
+  t.mock.timers.tick(15);
+  await update({ sessionUpdate: "tool_call_update", toolCallId: "stream", status: "pending", rawInput: { partialArgs: "{" } });
+  t.mock.timers.tick(15);
+  await update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "continue" } });
+  assert.equal(port.activeTurn.error, null);
+  await update({ sessionUpdate: "usage_update", used: 100, size: 1000 });
+  t.mock.timers.tick(5);
+  assert.equal(port.activeTurn.error?.code, "PI_MODEL_STALL_TIMEOUT");
+  await failed;
+  assert.equal(port.connection.cancel.mock.callCount(), 1);
+  assert.deepEqual(pushes.map(push => push.type), ["job.failed"]);
+  assert.match(pushes[0].job.errorMessage, /Pi model wait timed out after 0.02s without progress/);
+  assert.equal(port.closed, true);
+});
+
+test("Pi pauses the model clock until all tools and pending answers finish", async (t) => {
+  const { port, update } = piFixture(t);
+  const turn = await port.startTurn({ sessionId: port.sessionId, prompt: [] });
+  for (const toolCallId of ["a", 2]) {
+    await update({ sessionUpdate: "tool_call", toolCallId, kind: "execute", title: "bash", status: "in_progress" });
+  }
+  await update({ sessionUpdate: "tool_call_update", toolCallId: "a", status: "failed" });
+  t.mock.timers.tick(100);
+  await update({ sessionUpdate: "tool_call_update", toolCallId: "2", status: "cancelled" });
+  const question = port.createElicitation({ message: "Choose", requestedSchema: { type: "object", properties: {} } });
+  t.mock.timers.tick(100);
+  await port.answerQuestion({ requestId: port.questions.keys().next().value, action: "decline" });
+  await question;
+  const approval = port.requestPermission(permission("c"));
+  await new Promise(setImmediate);
+  t.mock.timers.tick(100);
+  await port.answerPermission({ requestId: port.permissions.keys().next().value, outcome: "selected", optionId: "first" });
+  await approval;
+  assert.equal(port.connection.cancel.mock.callCount(), 0);
+  t.mock.timers.tick(20);
+  assert.equal(port.activeTurn.error?.code, "PI_MODEL_STALL_TIMEOUT");
+  await assert.rejects(turn.done, { code: "PI_MODEL_STALL_TIMEOUT" });
+});
+
+test("clearing a stale question resumes the current Pi model wait", async (t) => {
+  const { port } = piFixture(t);
+  port.inputTimeoutMs = 50;
+  const stale = port.createElicitation({ message: "Choose", requestedSchema: { type: "object", properties: {} } });
+  const turn = await port.startTurn({ sessionId: port.sessionId, prompt: [] });
+  t.mock.timers.tick(50);
+  assert.equal((await stale).action, "cancel");
+  await new Promise(setImmediate);
+  assert.equal(port.activeTurn.error, null);
+  t.mock.timers.tick(20);
+  await assert.rejects(turn.done, { code: "PI_MODEL_STALL_TIMEOUT" });
+});
+
+test("Pi stops timing when the prompt returns, even while the last update drains", async (t) => {
+  const { port, update, finish } = piFixture(t);
+  const turn = await port.startTurn({ sessionId: port.sessionId, prompt: [] });
+  await update({ sessionUpdate: "tool_call", toolCallId: "bash", status: "in_progress", title: "bash" });
+  t.mock.timers.tick(100);
+  await update({ sessionUpdate: "tool_call_update", toolCallId: "bash", status: "completed" });
+  let release;
+  port.updateTail = new Promise(resolve => { release = resolve; });
+  finish();
+  await new Promise(setImmediate);
+  t.mock.timers.tick(100);
+  release();
+  assert.equal((await turn.done).status, "completed");
+  assert.equal(port.connection.cancel.mock.callCount(), 0);
+});
+
+test("Pi model wait is bounded, can be disabled and does not apply to other agents", async (t) => {
+  const { port, finish } = piFixture(t);
+  for (const [value, expected, name = "pi-acp"] of [
+    ["0", undefined], ["-1", undefined], ["", 420_000], ["  ", 420_000], ["invalid", 420_000], ["Infinity", 420_000],
+    ["0.1", 1], ["3000000000", 2_147_483_647], ["1", undefined, "freehand"]
+  ]) {
+    port.initializeResponse.agentInfo.name = name;
+    port.env.CODEX_PI_MODEL_STALL_TIMEOUT_MS = value;
+    const turn = await port.startTurn({ sessionId: port.sessionId, prompt: [] });
+    assert.equal(port.activeTurn.piWait?.ms, expected, `${name}: ${value}`);
+    t.mock.timers.tick((expected ?? 420_000) - 1);
+    finish();
+    assert.equal((await turn.done).status, "completed");
+  }
+});
+
+test("manual Pi cancellation keeps its own deadline and cancelled status", async (t) => {
+  const { port } = piFixture(t);
+  const turn = await port.startTurn({ sessionId: port.sessionId, prompt: [] });
+  const cancelled = port.cancelJob({ sessionId: port.sessionId, turnId: turn.turnId, timeoutMs: port.cancelTimeoutMs });
+  t.mock.timers.tick(100);
+  assert.equal((await cancelled).status, "cancelled");
+  assert.equal(port.connection.cancel.mock.callCount(), 1);
+});
+
 test("agy interactions wait for the director under allow-once, with canonical question lifecycle", async () => {
   const { port, events, pushes } = portFixture({ permissionPolicy: "allow-once" });
   const reply = port.requestPermission(permission("interaction_12345678"));
